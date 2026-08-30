@@ -30,7 +30,7 @@ define('REFRESH_EXPIRY', 30 * 24 * 3600);   // refresh token lifetime: 30 days
 // The SPA fetches this at boot and caches it in localStorage.
 $spa_config = [
     'markdown' => [
-        'html'    => false,	// allow raw HTML in markdown input
+        'html'    => false,	// allow raw HTML in markdown input (filtered by htmlWhitelist)
         'plugins' => [
 	    'inline-extras',	// ['inline-extras'] for ++ins++, ^^sup^^, ,,sub,,, ==kbd==, ??mark??;
 	    'wikilinks',
@@ -38,7 +38,7 @@ $spa_config = [
 	    //~ ['highlight', ['js','py']] // for explicit list only
 	    'emoji',		// for :smile: shortcuts;
 	    'abbr',		// for *[abbr]: expansion — auto-wraps in <abbr>;
-	    ['allowed-tags', ['br/']],  // allow <br> (add 'ins' for <ins>underline</ins>, 'hr/' for <hr>);
+	    ['allowed-tags', ['br/', 'u']],  // allow <br> (add 'ins' for <ins>underline</ins>, 'hr/' for <hr>);
 
 	    'deflist',		// for definition lists (Term / : Definition);
 	    'footnote',		// for [^label] and ^[inline] footnotes;
