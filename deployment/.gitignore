@@ -4,3 +4,4 @@ backend.hcl
 
 .terraform
 .terraform.lock.hcl
+outputs.sh

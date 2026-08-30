@@ -33,6 +33,8 @@ $spa_config = [
 	    //~ ['highlight', ['js','py']] // for explicit list only
 	    'emoji',		// for :smile: shortcuts;
 	    'abbr',		// for *[abbr]: expansion — auto-wraps in <abbr>;
+	    ['allowed-tags', ['br/']],  // allow <br> (add 'ins' for <ins>underline</ins>, 'hr/' for <hr>);
+
 	    'deflist',		// for definition lists (Term / : Definition);
 	    'footnote',		// for [^label] and ^[inline] footnotes;
 	    'mermaid',		// for Mermaid diagrams (flowchart, sequence, ER, gantt, etc.);
@@ -64,11 +66,11 @@ define('DELETED_NOTE_TTL_DAYS', 30);
 // Swap this line to switch to a different backend (e.g. MySqlStorage).
 require_once LEAF_PHP_DIR . 'storage.php';
 //~ require_once LEAF_PHP_DIR . 'storage/FlatFileStorage.php';
-//~ storage_set(new FlatFileStorage(DATA_ROOT, DELETED_NOTE_TTL_DAYS));
+//~ storage_set(fn() => new FlatFileStorage(DATA_ROOT, DELETED_NOTE_TTL_DAYS));
 
 require_once LEAF_PHP_DIR . 'storage/GitStorage.php';
 define('STAGE_FLUSH_HOURS', 12);    // hours before uncommitted .meta is force-flushed
-storage_set(new GitStorage(DATA_ROOT, DELETED_NOTE_TTL_DAYS, STAGE_FLUSH_HOURS));
+storage_set(fn() => new GitStorage(DATA_ROOT, DELETED_NOTE_TTL_DAYS, STAGE_FLUSH_HOURS));
 
 
 // ── Audit log ───────────────────────────────────────────────────────────────
@@ -81,7 +83,7 @@ define('AUDIT_LOG_IPS',       true);
 // Swap this line to switch to a different backend.
 require_once LEAF_PHP_DIR . 'audit.php';
 require_once LEAF_PHP_DIR . 'audit/FlatFileAudit.php';
-audit_set(new FlatFileAudit(DATA_ROOT, AUDIT_LOG_IPS, AUDIT_RETENTION_DAYS));
+audit_set(fn() => new FlatFileAudit(DATA_ROOT, AUDIT_LOG_IPS, AUDIT_RETENTION_DAYS));
 
 // ── Auth paths ────────────────────────────────────────────────────────────
 

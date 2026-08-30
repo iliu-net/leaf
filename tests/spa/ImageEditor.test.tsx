@@ -81,13 +81,30 @@ function setupBrowserMocks() {
   }
 }
 
-function triggerImageOnload() {
+/**
+ * Wait until the component's image-loading effect has created the mock
+ * Image and assigned its handlers.  The dialog appears as soon as React
+ * commits the render, but the Image is created in a useEffect that flushes
+ * after commit — firing onload/onerror before then would be a silent no-op.
+ */
+async function waitForImageHandlers() {
+  await waitFor(() => {
+    const img = createdImages[createdImages.length - 1];
+    expect(img).toBeDefined();
+    expect(img!.onload).not.toBeNull();
+    expect(img!.onerror).not.toBeNull();
+  });
+}
+
+async function triggerImageOnload() {
+  await waitForImageHandlers();
   act(() => {
     createdImages[createdImages.length - 1]?.onload?.();
   });
 }
 
-function triggerImageOnerror() {
+async function triggerImageOnerror() {
+  await waitForImageHandlers();
   act(() => {
     createdImages[createdImages.length - 1]?.onerror?.();
   });
@@ -112,7 +129,7 @@ async function renderAndOpen(id = 'edit-1', blob?: Blob) {
 
 async function renderOpenAndLoad(id = 'edit-1', blob?: Blob) {
   const editId = await renderAndOpen(id, blob);
-  triggerImageOnload();
+  await triggerImageOnload();
   return editId;
 }
 
@@ -196,7 +213,7 @@ describe('Image loading — preview', () => {
 describe('Image load error', () => {
   it('closes modal and resolves callback with null on image error', async () => {
     const id = await renderAndOpen('err-1');
-    triggerImageOnerror();
+    await triggerImageOnerror();
 
     // Modal closes
     await waitFor(() => {
@@ -410,7 +427,7 @@ describe('Reopen', () => {
     });
 
     // Verify fresh state — slider back to default
-    triggerImageOnload();
+    await triggerImageOnload();
 
     const slider = screen.getByLabelText('Size') as HTMLInputElement;
     expect(Number(slider.value)).toBe(100); // default for 100×80 image

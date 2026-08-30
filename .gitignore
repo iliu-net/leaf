@@ -17,3 +17,5 @@ docs/.phpdoc-cache
 
 # Generated instance directories
 demo/spa/
+
+backup.tar.gz

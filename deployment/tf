@@ -60,10 +60,10 @@ load_env() {
   echo -n "Reading.." 1>&2
   for i in "$@"
   do
-    echo -n "$i"..
+    echo -n "$i".. 1>&2
     . "$i"
   done
-  echo "DONE"
+  echo "DONE" 1>&2
 }
 
 # Collect env files

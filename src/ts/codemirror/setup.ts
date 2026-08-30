@@ -14,7 +14,7 @@ import {
   keymap, drawSelection, dropCursor, highlightSpecialChars,
   rectangularSelection, crosshairCursor,
 } from '@codemirror/view';
-import { EditorState, Compartment } from '@codemirror/state';
+import { EditorState, Compartment, Prec, type TransactionSpec } from '@codemirror/state';
 import {
   defaultKeymap, history, historyKeymap, indentWithTab,
 } from '@codemirror/commands';
@@ -48,12 +48,14 @@ import { vb } from '@codemirror/legacy-modes/mode/vb';
 import { spellcheckPlugin } from './spellcheck.js';
 import { pasteHandler } from './paste-handler.js';
 import { wikilinkAutocomplete } from './wikilink-autocomplete.js';
+import { markdownKeybindings } from './markdown-commands.js';
+import { toolMenu } from './tool-menu.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
 export interface CMView {
-  readonly state: { readonly doc: { toString(): string; readonly length: number } };
-  dispatch(spec: { changes?: { from: number; to?: number; insert?: string } }): void;
+  readonly state: EditorState;
+  dispatch(spec: TransactionSpec): void;
   destroy(): void;
   readonly dom: HTMLElement;
   focus(): void;
@@ -164,13 +166,23 @@ export function createEditor(
 
     // ── Keybindings ──────────────────────────────────────────────────────
     keymap.of([
-      ...defaultKeymap,
-      ...historyKeymap,
+      // Mod-i (select parent syntax) and Mod-u (undo selection) are
+      // re-assigned to italic / underline by markdownKeybindings below.
+      ...defaultKeymap.filter(b => b.key !== 'Mod-i'),
+      ...historyKeymap.filter(b => b.key !== 'Mod-u'),
       ...searchKeymap,
       ...foldKeymap,
       ...markdownKeymap,
       indentWithTab,
     ]),
+
+    // ── Markdown formatting shortcuts ─────────────────────────────────────
+    // High precedence so bold/italic/underline etc. always win over
+    // anything else bound to the same chords.
+    Prec.high(keymap.of(markdownKeybindings)),
+
+    // ── Text tools menu (Ctrl+P) ────────────────────────────────────────
+    toolMenu,
 
     // ── Folding ──────────────────────────────────────────────────────────
     foldGutter(),
@@ -300,6 +312,123 @@ export function createEditor(
       },
       '.cm-completionIcon-text::after': {
         content: '"📄"',
+      },
+      // ── Tool menu (Ctrl+P command palette) ─────────────────────────────
+      '.cm-leaf-tool-menu': {
+        padding: '10px 12px 8px',
+        fontFamily: 'var(--font-ui)',
+        fontSize: 'var(--fs-small)',
+        color: 'var(--text-1)',
+        backgroundColor: 'var(--bg-2)',
+        borderBottom: '1px solid var(--border-mid)',
+      },
+      '.cm-leaf-tool-menu-query': {
+        display: 'flex',
+        alignItems: 'center',
+        minHeight: '28px',
+        padding: '4px 10px',
+        marginBottom: '8px',
+        border: '1px solid var(--border-mid)',
+        borderRadius: '4px',
+        backgroundColor: 'var(--bg)',
+        color: 'var(--text-1)',
+      },
+      '.cm-leaf-tool-menu-caret': {
+        width: '1px',
+        height: '1em',
+        marginLeft: '1px',
+        backgroundColor: 'var(--accent)',
+        animation: 'cmLeafToolCaretBlink 1.1s steps(1) infinite',
+      },
+      '@keyframes cmLeafToolCaretBlink': {
+        '0%': {}, '50%': { opacity: '0' }, '100%': {},
+      },
+      '.cm-leaf-tool-menu-list': {
+        listStyle: 'none',
+        maxHeight: '260px',
+        overflowY: 'auto',
+      },
+      '.cm-leaf-tool-menu-list li': {
+        display: 'flex',
+        alignItems: 'baseline',
+        gap: '12px',
+        padding: '6px 10px',
+        borderRadius: '4px',
+        cursor: 'pointer',
+      },
+      '.cm-leaf-tool-menu-list li[aria-selected="true"]': {
+        backgroundColor: 'var(--accent-dim)',
+        color: 'var(--bg)',
+      },
+      '.cm-leaf-tool-menu-label': {
+        fontWeight: '600',
+        whiteSpace: 'nowrap',
+        flexShrink: '0',
+      },
+      '.cm-leaf-tool-menu-desc': {
+        color: 'var(--text-3)',
+        overflow: 'hidden',
+        textOverflow: 'ellipsis',
+        whiteSpace: 'nowrap',
+      },
+      '.cm-leaf-tool-menu-list li[aria-selected="true"] .cm-leaf-tool-menu-desc': {
+        color: 'var(--bg)',
+        opacity: '0.85',
+      },
+      '.cm-leaf-tool-menu-empty': {
+        padding: '6px 10px',
+        color: 'var(--text-3)',
+      },
+      '.cm-leaf-tool-menu-hint': {
+        marginTop: '8px',
+        paddingTop: '6px',
+        borderTop: '1px solid var(--border-lo)',
+        fontSize: 'var(--fs-tiny)',
+        color: 'var(--text-3)',
+      },
+      // ── Re-flow dialog (CM showDialog) — match app styling ────────────
+      '.cm-dialog': {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '10px',
+        padding: '8px 12px',
+        fontFamily: 'var(--font-ui)',
+        fontSize: 'var(--fs-small)',
+        color: 'var(--text-1)',
+        backgroundColor: 'var(--bg-2)',
+        borderBottom: '1px solid var(--border-mid)',
+      },
+      '.cm-dialog input.cm-textfield': {
+        width: '6em',
+        padding: '4px 8px',
+        fontFamily: 'var(--font-mono)',
+        fontSize: 'var(--fs-small)',
+        color: 'var(--text-1)',
+        backgroundColor: 'var(--bg)',
+        border: '1px solid var(--border-mid)',
+        borderRadius: '4px',
+      },
+      '.cm-dialog button.cm-button': {
+        padding: '4px 12px',
+        fontFamily: 'var(--font-ui)',
+        fontSize: 'var(--fs-small)',
+        color: 'var(--text-1)',
+        backgroundColor: 'var(--bg-3)',
+        border: '1px solid var(--border-mid)',
+        borderRadius: '4px',
+        cursor: 'pointer',
+      },
+      '.cm-dialog button.cm-button:hover': {
+        backgroundColor: 'var(--bg-hover)',
+      },
+      '.cm-dialog .cm-dialog-close': {
+        marginLeft: 'auto',
+        padding: '0 4px',
+        fontSize: 'var(--fs-small)',
+        color: 'var(--text-3)',
+        backgroundColor: 'transparent',
+        border: 'none',
+        cursor: 'pointer',
       },
     }),
   ];

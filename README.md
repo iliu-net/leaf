@@ -1,10 +1,13 @@
 # Leaf
 
-**A personal notes app with offline-first sync, Markdown editing, and a zero-framework TypeScript frontend.**
+**A personal notes app with offline-first sync, Markdown editing, and a React+TypeScript
+frontend.**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Leaf is a self-hosted, single-user note-taking application designed for shared PHP hosting environments. It stores everything as flat files on the server, in a format that is easy to back up, inspect, and script against.
+Leaf is a self-hosted, single-user note-taking application designed for shared PHP hosting
+environments. It stores everything as flat files on the server, in a format that is easy
+to back up, inspect, and script against.
 
 ---
 
@@ -122,7 +125,7 @@ The **demo instance** (`http://localhost:9000/demo/spa/`) is a pre-built product
 The **dev instance** (`http://localhost:5173/spa/`) is the Vite-powered development SPA with hot module replacement. Its notes live at the `DATA_ROOT` path defined in `api/config.php` — outside the repository by default. Verify with:
 
 ```bash
-php api/index.php spacfg --data
+php api/index.php instance --data
 # → /path/to/leaf-data/
 ```
 
@@ -168,9 +171,10 @@ php api/index.php
 # Available subcommands:
 #   adduser    htpasswd user management tool
 #   cron       periodic maintenance tasks (called via cron)
+#   instance   inspect or clone a Leaf SPA instance
 #   notes      dump note content or list notes via the storage backend
 #   rotatejwt  regenerate the JWT_SECRET for this instance
-#   spacfg     print the SPA config as JSON, or show the data directory
+#   spacfg     print the SPA config as JSON
 ```
 
 Each subcommand lives in `src/php/<name>_impl.php` and is auto-discovered by the router — no registration needed. Subcommands inherit the full config bootstrap (storage backend, audit, constants), so they work with any storage backend the instance is configured to use.
@@ -180,7 +184,10 @@ Each subcommand lives in `src/php/<name>_impl.php` and is auto-discovered by the
 | Command | Description |
 |---|---|
 | `php api/index.php spacfg` | Print `$spa_config` as pretty-printed JSON |
-| `php api/index.php spacfg --data` | Print `DATA_ROOT` path |
+| `php api/index.php instance` | Inspect an SPA instance (branding, config, symlinks) |
+| `php api/index.php instance --json` | Same as above, machine-readable JSON |
+| `php api/index.php instance --data` | Print `DATA_ROOT` path |
+| `php api/index.php instance --clone DEST --name NAME` | Clone this instance to DEST |
 | `php api/index.php notes --list` | List all live note IDs |
 | `php api/index.php notes <id>` | Dump the latest content of a note |
 | `php api/index.php adduser add <user> <pass>` | Create or update a user |
@@ -226,7 +233,6 @@ make test-integration  # Integration tests (curl-based)
 
 make typecheck      # TypeScript type checking
 make build-spa       # Build the SPA
-make build          # Alias for build-spa
 
 make docs           # Generate all API docs (PHP + SPA)
 make docs-php       # phpDocumentor → docs/api/
@@ -234,8 +240,12 @@ make docs-spa       # TypeDoc → docs/spa/
 make docs-clean     # Remove generated docs
 
 make clean          # Remove test artifacts and build output
+make dist-clean     # Clean + remove docs (distribution-ready)
 
 make serve          # Start dev server (PHP :9000 + Vite :5173)
+make serve-remote   # Start dev server, proxy API to remote URL
+
+make deploy         # Build tarball and scp to REMOTE_SERVER
 ```
 
 

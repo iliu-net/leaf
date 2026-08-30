@@ -24,7 +24,7 @@ resource "opentelekomcloud_kms_key_v1" "volume_key" {
 #
 resource "opentelekomcloud_evs_volume_v3" "data_vol" {
   name        = "evs-leaf"
-  size        = 16 # GB
+  size        = 64 # GB
   volume_type = "SAS"
   kms_id      = opentelekomcloud_kms_key_v1.volume_key.id
   availability_zone = local.az

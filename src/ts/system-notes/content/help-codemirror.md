@@ -35,3 +35,6 @@ context.
 - Code folding
 - Multiple selections
 - Search and replace (`Ctrl+F`)
+- Markdown formatting shortcuts — see `@help:shortcuts`
+- Text tools menu (`Ctrl+P`) — re-flow paragraphs, sort, reverse and
+  renumber lines — see `@help:shortcuts`

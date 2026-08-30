@@ -13,6 +13,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 ENV_DIR=$(mktemp -d /tmp/leaf-integration-env-XXXXXX)
+export ENV_DIR
 PID=""
 PASS=0
 FAIL=0

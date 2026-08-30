@@ -255,6 +255,217 @@ describe('theme switching', () => {
   });
 });
 
+// ── Markdown formatting keybindings (end-to-end) ─────────────────────────────
+
+describe('markdown formatting keybindings', () => {
+  /** Create a real editor attached to the DOM and dispatch a keydown on it. */
+  function press(view, key, opts = {}) {
+    const evt = new KeyboardEvent('keydown', {
+      key,
+      ctrlKey: true,
+      cancelable: true,
+      bubbles: true,
+      ...opts,
+    });
+    view.contentDOM.dispatchEvent(evt);
+    return evt;
+  }
+
+  it('Ctrl+B toggles bold', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'hello world', vi.fn());
+    view.dispatch({ selection: { anchor: 6, head: 11 } });
+
+    const evt = press(view, 'b');
+    expect(evt.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe('hello **world**');
+
+    press(view, 'b'); // toggle off
+    expect(view.state.doc.toString()).toBe('hello world');
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('Ctrl+L toggles a task checkbox', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'task', vi.fn());
+    view.dispatch({ selection: { anchor: 4 } });
+
+    const evt = press(view, 'l');
+    expect(evt.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe('- [ ] task');
+
+    press(view, 'l'); // → checked
+    expect(view.state.doc.toString()).toBe('- [x] task');
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('Ctrl+Shift+T inserts a table', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'text', vi.fn());
+    view.dispatch({ selection: { anchor: 0 } });
+
+    const evt = press(view, 't', { shiftKey: true });
+    expect(evt.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe('|  |  |\n|---|---|\n|  |  |\ntext');
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('Ctrl+Shift+T adds a column when the cursor is inside a table', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, '| A | B |\n|---|---|\n| 1 | 2 |', vi.fn());
+    view.dispatch({ selection: { anchor: 23 } }); // inside the body row
+
+    const evt = press(view, 't', { shiftKey: true });
+    expect(evt.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe('| A | B |  |\n|---|---|---|\n| 1 | 2 |  |');
+    // Cursor sits inside the new body cell (append position 29 + 2).
+    expect(view.state.selection.main.anchor).toBe(31);
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('Ctrl+U toggles underline (Mod-u conflict resolved)', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'hello world', vi.fn());
+    view.dispatch({ selection: { anchor: 6, head: 11 } });
+
+    press(view, 'u');
+    expect(view.state.doc.toString()).toBe('hello <u>world</u>');
+
+    view.destroy();
+    parent.remove();
+  });
+});
+
+// ── Tool menu (Ctrl+P) ───────────────────────────────────────────────────────
+
+describe('tool menu', () => {
+  /** Create a real editor attached to the DOM and dispatch a keydown on it. */
+  function press(view, key, opts = {}) {
+    const evt = new KeyboardEvent('keydown', {
+      key,
+      cancelable: true,
+      bubbles: true,
+      ...opts,
+    });
+    view.contentDOM.dispatchEvent(evt);
+    return evt;
+  }
+
+  it('Ctrl+P opens the menu panel, Escape closes it', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'hello', vi.fn());
+
+    expect(view.dom.querySelector('.cm-leaf-tool-menu')).toBeNull();
+    press(view, 'p', { ctrlKey: true });
+    const menu = view.dom.querySelector('.cm-leaf-tool-menu');
+    expect(menu).not.toBeNull();
+    expect(menu.textContent).toContain('Re-flow');
+    expect(menu.textContent).toContain('Sort');
+    expect(menu.textContent).toContain('Reverse');
+    expect(menu.textContent).toContain('Renumber');
+
+    press(view, 'Escape');
+    expect(view.dom.querySelector('.cm-leaf-tool-menu')).toBeNull();
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('Ctrl+P again closes an open menu', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'hello', vi.fn());
+
+    press(view, 'p', { ctrlKey: true });
+    expect(view.dom.querySelector('.cm-leaf-tool-menu')).not.toBeNull();
+    press(view, 'p', { ctrlKey: true });
+    expect(view.dom.querySelector('.cm-leaf-tool-menu')).toBeNull();
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('typing filters the list; Enter runs the matching tool', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'b\na', vi.fn());
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+
+    press(view, 'p', { ctrlKey: true });
+    for (const ch of 'sort') press(view, ch);
+
+    const labels = [...view.dom.querySelectorAll('.cm-leaf-tool-menu-label')]
+      .map(li => li.textContent);
+    expect(labels).toEqual(['Sort lines']);
+
+    press(view, 'Enter');
+    expect(view.dom.querySelector('.cm-leaf-tool-menu')).toBeNull();
+    expect(view.state.doc.toString()).toBe('a\nb');
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('ArrowDown + Enter runs the second tool (sort)', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'b\na', vi.fn());
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+
+    press(view, 'p', { ctrlKey: true });
+    press(view, 'ArrowDown');
+    const selected = view.dom.querySelector('.cm-leaf-tool-menu-list li[aria-selected="true"]');
+    expect(selected.textContent).toContain('Sort');
+
+    press(view, 'Enter');
+    expect(view.state.doc.toString()).toBe('a\nb');
+
+    view.destroy();
+    parent.remove();
+  });
+
+  it('menu keys do not modify the document while the menu is open', async () => {
+    const { createEditor } = await loadSetup();
+    const parent = document.createElement('div');
+    document.body.appendChild(parent);
+    const view = createEditor(parent, 'b\na', vi.fn());
+
+    press(view, 'p', { ctrlKey: true });
+    press(view, 'ArrowDown');
+    press(view, 'x');
+    press(view, 'Escape');
+
+    // Filtering/navigating must not have typed into the editor.
+    expect(view.state.doc.toString()).toBe('b\na');
+
+    view.destroy();
+    parent.remove();
+  });
+});
+
 // ── Editor extensions ────────────────────────────────────────────────────────
 
 describe('editor extensions', () => {

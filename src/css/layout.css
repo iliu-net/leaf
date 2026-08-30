@@ -214,6 +214,10 @@ html, body { height: 100%; overflow: hidden; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-family: var(--font-mono);
 }
+/* Dimmed "(path)" suffix shown next to a note's basename in tag mode */
+.file-item-path {
+  opacity: 0.55;
+}
 
 /* ── Context menu ── */
 .item-context-menu {

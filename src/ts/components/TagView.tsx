@@ -37,6 +37,20 @@ export interface TagViewProps {
 
 // ── Note row (extracted for reuse) ────────────────────────────────────────
 
+/**
+ * Split a hierarchical note id at the last ":".
+ *
+ *   projects:work:report → base "report", path "projects:work"
+ *   report               → base "report", path ""
+ *
+ * Exported for unit tests.
+ */
+export function splitNoteId(id: string): { base: string; path: string } {
+  const i = id.lastIndexOf(':');
+  if (i === -1) return { base: id, path: '' };
+  return { base: id.slice(i + 1), path: id.slice(0, i) };
+}
+
 function NoteRow({
   note,
   isActive,
@@ -48,6 +62,7 @@ function NoteRow({
   otherTags: string[];
   onOpen: (id: string) => void;
 }) {
+  const { base, path } = splitNoteId(note.id);
   return (
     <div
       className={`file-item${isActive ? ' active' : ''}`}
@@ -62,7 +77,10 @@ function NoteRow({
       >
         <path d="M9 12h6m-6 4h6m2 4H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5l5 5v11a2 2 0 0 1-2 2z"/>
       </svg>
-      <span className="file-item-name" title={note.id}>{note.id}</span>
+      <span className="file-item-name" title={note.id}>
+        {base}
+        {path && <span className="file-item-path"> ({path})</span>}
+      </span>
       {otherTags.length > 0 && (
         <span className="file-item-tags">{otherTags.join(', ')}</span>
       )}

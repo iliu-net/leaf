@@ -7,9 +7,13 @@ variable "region" {
 }
 
 variable "cloud_user" {
-  description = "Credentials for a generic cloud user"
+  description = "generic cloud user"
+  type        = string
+}
+
+variable "cloud_creds" {
+  description = "Credentials for generic cloud user"
   type = object({
-    name     = optional(string, "clouduser")
     passwd   = string
     ssh_keys = optional(list(string), [])
   })

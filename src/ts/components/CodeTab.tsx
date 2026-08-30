@@ -27,7 +27,12 @@ export default function CodeTab() {
   const containerRef = useRef<HTMLDivElement>(null);
   const cmRef = useRef<CMView | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
-  const isInternal = useRef(false);
+  // Tracks the last content value we pushed to React state via setContent.
+  // When the sync effect fires, we compare incoming activeNoteContent to
+  // this ref.  If they match, the change is our own echoing back — skip.
+  // If they differ, an external actor (autosave revert, server sync, etc.)
+  // changed the content and we must sync it into CodeMirror.
+  const lastPushedRef = useRef<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Stable refs so the CM change handler (registered once on mount)
@@ -44,7 +49,7 @@ export default function CodeTab() {
     const raw = contentRef.current || '';
     const merged = replaceBody(raw, body);
     if (merged !== raw) {
-      isInternal.current = true;
+      lastPushedRef.current = merged;
       setContentRef.current(merged);
     }
   }, []);
@@ -56,8 +61,9 @@ export default function CodeTab() {
     const fm = parseFrontmatter(raw);
     const curTitle = typeof fm.meta['title'] === 'string' ? fm.meta['title'] : '';
     if (title === curTitle) return;
-    isInternal.current = true;
-    setContentRef.current(updateFrontmatter(raw, { title: title || undefined }));
+    const updated = updateFrontmatter(raw, { title: title || undefined });
+    lastPushedRef.current = updated;
+    setContentRef.current(updated);
   }, []);
 
   // ── Create CM on mount ──
@@ -92,22 +98,28 @@ export default function CodeTab() {
 
   // ── Sync external content changes → CM + title ──
   useEffect(() => {
-    // Skip if this change originated from within CodeTab itself
-    if (isInternal.current) {
-      isInternal.current = false;
-      return;
-    }
+    // If the incoming content matches what WE last pushed to React state,
+    // this is our own change echoing back — nothing to sync.
+    if (activeNoteContent === lastPushedRef.current) return;
+
     // activeNoteContent is string | null.  An empty note has content "" —
     // that's a valid value we must sync (clears CM).  Only bail on null.
     if (activeNoteContent === null || !cmRef.current) return;
 
     const fm = parseFrontmatter(activeNoteContent);
 
-    // Sync CM body
+    // Sync CM body — preserve cursor position so the caret doesn't
+    // jump to the start if a legitimate external sync arrives mid-edit.
     const currentBody = cmRef.current.state.doc.toString();
     if (fm.body !== currentBody) {
+      const cursor = cmRef.current.state.selection.main.head;
       cmRef.current.dispatch({
         changes: { from: 0, to: cmRef.current.state.doc.length, insert: fm.body },
+      });
+      // Restore cursor, clamped to the new doc length.
+      const safe = Math.min(cursor, fm.body.length);
+      cmRef.current.dispatch({
+        selection: { anchor: safe },
       });
     }
 

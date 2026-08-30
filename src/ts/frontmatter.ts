@@ -112,7 +112,10 @@ export function updateFrontmatter(
     return body;
   }
 
-  const fmLines = keys.map(k => `${k}: ${meta[k]}`);
+  const fmLines = keys.map(k => {
+    const v = meta[k];
+    return `${k}: ${Array.isArray(v) ? `[${v.join(', ')}]` : v}`;
+  });
   const fm = `---\n${fmLines.join('\n')}\n---\n`;
 
   return fm + body;

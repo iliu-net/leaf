@@ -24,6 +24,14 @@ export function useAutoSave() {
   saveNoteRef.current = saveNote;
   const idRef = useRef(activeNoteId);
   idRef.current = activeNoteId;
+  // Use a ref for content too — the setTimeout closure would otherwise
+  // capture a stale activeNoteContent if React re-renders (and the effect
+  // re-subscribes) between the timer being armed and it firing.  This
+  // caused a race where autosave wrote an older version of the content to
+  // IndexedDB, the change-bus detected the divergence, and NOTE_SELECTED
+  // reverted the editor — yanking the cursor to position 0.
+  const contentRef = useRef(activeNoteContent);
+  contentRef.current = activeNoteContent;
 
   // Track last-saved content so we don't re-save unchanged content
   // after saveNote already marked isDirty=false.
@@ -56,7 +64,7 @@ export function useAutoSave() {
 
     timerRef.current = setTimeout(async () => {
       const id = idRef.current;
-      const raw = activeNoteContent;
+      const raw = contentRef.current;
       if (!id || raw === null) return;
 
       // Merge accumulated edit-time seconds into frontmatter before saving.

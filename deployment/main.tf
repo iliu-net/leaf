@@ -12,14 +12,16 @@ locals {
   subnet_name = "test-sn"
 
   user_data = replace(templatefile("${path.module}/cloud-init.yaml", {
-    user        = var.cloud_user.name
-    passwd      = var.cloud_user.passwd
-    ssh_keys    = var.cloud_user.ssh_keys
+    user        = var.cloud_user
+    passwd      = var.cloud_creds.passwd
+    ssh_keys    = var.cloud_creds.ssh_keys
     region      = var.region
     device_path = local.dev_path
     dnsname     = var.dnsname
     ca_email    = var.ca_email
     testing_tls = var.testing_tls
+    favicon_b64 = filebase64("${path.module}/files/favicon.ico")
+    index_b64   = filebase64("${path.module}/files/index.html")
   }), "\r", "")
 }
 
@@ -123,3 +125,12 @@ resource "opentelekomcloud_networking_floatingip_associate_v2" "eip_assoc" {
   port_id     = opentelekomcloud_ecs_instance_v1.test_vm.nics.0.port_id
 }
 
+# ── Generate outputs.env (bash-sourceable) ──────────────────────────────────
+
+resource "local_file" "outputs_env" {
+  filename = "${path.module}/outputs.sh"
+  content  = <<-EOF
+	SSH_TARGET="${var.cloud_user}@${var.dnsname}"
+	SERVER_URL="https://${var.dnsname}/"
+	EOF
+}

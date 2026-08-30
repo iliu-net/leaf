@@ -26,14 +26,8 @@ mounts:
 
 
 #~ # This is not working!
-#~ package_update: true
-#~ packages:
-  #~ ...
-
-write_files:
-- path: /root/pkgs.txt
-  permissions: '0644'
-  content: |
+package_update: true
+packages:
     - curl
     - pwgen
     - micro
@@ -48,6 +42,12 @@ write_files:
     - python3-certbot-nginx
     - ssl-cert
     - php-fpm
+
+write_files:
+
+# - path: /root/pkgs.txt
+#  permissions: '0644'
+#  content: |
 
 - path: /tmp/le.sh
   permissions: '0755'
@@ -136,12 +136,25 @@ write_files:
     fi
     ln -s /mnt/data/letsencrypt /etc/letsencrypt
 
+- path: /tmp/favicon.ico
+  permissions: '0644'
+  encoding: b64
+  content: ${favicon_b64}
+- path: /tmp/index.html
+  permissions: '0644'
+  encoding: b64
+  content: ${index_b64}
 
 runcmd:
 - sed -i~ -e 's/^127\.0\.0\.1\s*.*$/127.0.0.1 localhost '$(uname -n)'/' /etc/hosts
-# We need to do this as cloud-init is ignore package installations
+
+# We make sure that these are installed early
 - apt-get update -y
-- "DEBIAN_FRONTEND=noninteractive apt-get install -y $(sed -e 's/#.*//' -e 's/^ *- / /' /root/pkgs.txt)"
+- >
+   DEBIAN_FRONTEND=noninteractive apt-get install -y
+   nginx
+   python3-certbot-nginx
+   ssl-cert
 - >
     cd /usr/local &&
     curl -k -O https://uniagent-eu-de.obs.eu-de.otc.t-systems.com/package/agent_install.sh &&
@@ -157,21 +170,28 @@ runcmd:
 - cp -av /tmp/nginx.conf /etc/nginx/sites-available/nginx
 - ln -s ../sites-available/nginx /etc/nginx/sites-enabled/nginx
 - systemctl restart nginx
-- "echo '<h1>Deployed on T Cloud Public</h1><p>Instance: $(uname -n)</p>' > /var/www/html/index.html"
 - "echo '<?php phpinfo();' > /var/www/html/phpinfo.php"
-# Security reporting
+- ln -sf /mnt/data/WebApps/docroot /var/www/html/spa
+- >
+   [ -f /tmp/favicon.ico ] && cp -av /tmp/favicon.ico /var/www/html/favicon.ico
+- >
+   [ -f /tmp/index.html ] && cp -av /tmp/index.html /var/www/html/index.html
 
 # Configure storage
 - mkdir -p /mnt/data
 - mount -av
 
 #
-# Used for storing Issued Let's encrypt certs
+# Let's encrypt certs
 #
 - sh /tmp/le-persist.sh
+- sh /tmp/le.sh
+#
+# Actual payload stuff
+#
 - >
-  mkdir -p /mnt/data/leaf &&
-  chown www-data:www-data /mnt/data/leaf
+  mkdir -p /mnt/data/WebApps && chown ${user}:${user} /mnt/data/WebApps
+
 
 # We run this in the background because we need to wait for
 # the port mappings to be created...

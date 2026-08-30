@@ -24,7 +24,7 @@ vi.mock('../../src/ts/utils.js', () => ({
   esc: vi.fn((s: string) => s), fmtSize: vi.fn((b: number) => `${b} B`),
 }));
 
-import TagView from '../../src/ts/components/TagView.js';
+import TagView, { splitNoteId } from '../../src/ts/components/TagView.js';
 
 function mn(id: string) {
   return { id, created_at: 1000, updated_at: 2000, current: 'local', created_by: '', updated_by: '' };
@@ -58,6 +58,34 @@ describe('Loading & empty states', () => {
   it('shows "No tags" when empty', async () => {
     render(<TagView notes={[]} activeNoteId={null} searchQuery="" onOpen={vi.fn()} />);
     await waitFor(() => { expect(screen.getByText('No tags')).toBeInTheDocument(); });
+  });
+});
+
+describe('Note id display', () => {
+  it('splitNoteId splits hierarchical ids at the last colon', () => {
+    expect(splitNoteId('projects:work:report')).toEqual({ base: 'report', path: 'projects:work' });
+    expect(splitNoteId('report')).toEqual({ base: 'report', path: '' });
+    expect(splitNoteId('a:b:c')).toEqual({ base: 'c', path: 'a:b' });
+  });
+
+  it('shows the basename with the path in parentheses', async () => {
+    mockDbGetNote.mockResolvedValue({ content: '---\nuser-tags: [work]\n---\nbody', id: 'projects:work:report', created_at: 1, updated_at: 2, deleted: 0, current: 'local', updated_by: '', created_by: '' });
+    mockParseFrontmatter.mockReturnValue({ meta: { 'user-tags': ['work'] }, body: 'body' });
+    render(<TagView notes={[mn('projects:work:report')]} activeNoteId={null} searchQuery="" onOpen={vi.fn()} />);
+    // The first tag group auto-expands, revealing the note row.
+    await waitFor(() => {
+      const row = screen.getByTitle('projects:work:report');
+      expect(row.textContent).toBe('report (projects:work)');
+    });
+  });
+
+  it('shows the plain id when there is no colon', async () => {
+    mockDbGetNote.mockResolvedValue({ content: '---\nuser-tags: [work]\n---\nbody', id: 'report', created_at: 1, updated_at: 2, deleted: 0, current: 'local', updated_by: '', created_by: '' });
+    mockParseFrontmatter.mockReturnValue({ meta: { 'user-tags': ['work'] }, body: 'body' });
+    render(<TagView notes={[mn('report')]} activeNoteId={null} searchQuery="" onOpen={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByTitle('report').textContent).toBe('report');
+    });
   });
 });
 

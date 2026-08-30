@@ -1,8 +1,5 @@
 PHPDOC_VERSION := v3.10.0
 PHPDOC := phpDocumentor.phar
-API_URL = https://leaf1.0ink.net/spa/notes/
-REMOTE_SERVER = user1@leaf1.0ink.net
-
 .PHONY: help test test-js test-phpunit test-integration \
 				test-integration-auth test-integration-sync \
 				clean dist-clean config-php config-samples \
@@ -36,7 +33,7 @@ demo/api/config.php-sample: demo/api/config.php
 
 config-samples:	api/config.php-sample demo/api/config.php-sample ## Rebuild config samples
 
-config-php:
+config-php: ## Generate config.php files from samples.
 	@set -x ; [ -f api/config.php ] || sed -e "s!^[ 	]*define('JWT_SECRET',.*\$$!define('JWT_SECRET',   '$$(php -r "echo bin2hex(random_bytes(32));")');!" > api/config.php < api/config.php-sample
 	@set -x ; [ -f demo/api/config.php ] || sed -e "s!^[ 	]*define('JWT_SECRET',.*\$$!define('JWT_SECRET',   '$$(php -r "echo bin2hex(random_bytes(32));")');!" > demo/api/config.php < demo/api/config.php-sample
 
@@ -45,7 +42,7 @@ rotate-jwt: ## Rotate the JWT_SECRET in a config.php (usage: make rotate-jwt CON
 
 clean:  config-samples ## Remove leftover test temp directories and build artifacts
 	rm -rf /tmp/leaf-phpunit-* /tmp/leaf-integration-* /tmp/leaf-integration-env-*
-	rm -rf dist/ dist.zip
+	rm -rf dist/ deployment.tar.gz
 
 dist-clean:	clean docs-clean ## Make the package ready for distibution
 
@@ -59,7 +56,7 @@ build: build-spa config-samples ## Build everything (alias for build-spa)
 
 serve: config-php ## Run test web server
 	[ -d demo/spa ] || make demo-instance
-	@datadir=$$(php api/index.php spacfg --data) ; \
+	@datadir=$$(php api/index.php instance --data) ; \
 		[ -d $$datadir ] || echo "DATA_ROOT: $$datadir -- will be created"
 	@php -S localhost:9000 & php_pid=$$! ; \
 	pnpm dev & dev_pid=$$! ; \
@@ -67,21 +64,31 @@ serve: config-php ## Run test web server
 	wait
 
 # Override API_URL to point to a different remote (e.g. make serve-remote API_URL=https://other.example/api/)
-
-serve-remote: ## Run dev server with API proxied to remote (API_URL)
-	@echo "API → $(API_URL)"
-	@API_PROXY_TARGET="$(API_URL)" pnpm dev
+serve-remote: deployment/outputs.sh ## Run dev server with API proxied to remote (API_URL)
+	@. deployment/outputs.sh ; \
+	set -x ; \
+	API_PROXY_TARGET="$${SERVER_URL}spa/notes/" pnpm dev
 
 # ── Instance management ──────────────────────────────────────────────────
 
-SPA_INSTANCE_SCRIPT = bin/leaf-instance
-
-demo-instance: build-spa ## Create/update the demo SPA instance
+demo-instance: ## Create/update the demo SPA instance
+	[ -f dist/index.html ] || make build-spa
 	rm -rf demo/spa
-	$(SPA_INSTANCE_SCRIPT) -n "Leaf Demo" -a "../api/" -d dist demo/spa/
+	mkdir -p demo/spa
+	sed -e "s|apiBase: *'[^']*'|apiBase: '../api/'|" \
+	    -e "s|<title>[^<]*</title>|<title>Leaf Demo</title>|" \
+	    -e 's|<meta name="apple-mobile-web-app-title" content="[^"]*"|<meta name="apple-mobile-web-app-title" content="Leaf Demo"|' \
+	    -e 's|<meta name="description" content="[^"]*"|<meta name="description" content="Leaf Demo — a Leaf notes instance"|' \
+	    < dist/index.html > demo/spa/index.html
+	sed -e 's|"name": *"[^"]*"|"name": "Leaf Demo"|' \
+	    -e 's|"short_name": *"[^"]*"|"short_name": "Leaf Demo"|' \
+	    -e 's|"description": *"[^"]*"|"description": "Leaf Demo — a Leaf notes instance"|' \
+	    < dist/manifest.json > demo/spa/manifest.json
+	for target in $$(ls -1 dist); do \
+		[ ! -f "demo/spa/$$target" ] && ln -sfn "../../dist/$$target" "demo/spa/$$target"; \
+	done
 
-instance: build-spa ## Create a new SPA instance (usage: make instance NAME="My App" API="../api/" OUT=path/to/spa/)
-	$(SPA_INSTANCE_SCRIPT) -n "$(NAME)" -a "$(API)" -d dist "$(OUT)"
+# ── Documentation ──────────────────────────────────────────────────
 
 $(PHPDOC): ## Download the phpDocumentor PHAR (one-time)
 	curl -sSLo $@ https://github.com/phpDocumentor/phpDocumentor/releases/download/$(PHPDOC_VERSION)/$@
@@ -98,16 +105,10 @@ docs-spa: ## Generate SPA API docs (TypeDoc)
 docs-clean: ## Remove all generated documentation and the PHAR binary
 	rm -rf docs/api docs/spa docs/.phpdoc-cache $(PHPDOC)
 
-dist.zip:	build-spa ## Create a distibution zip file
-	@set -e ;t=$$(mktemp -d) ; trap "rm -rf $$t" EXIT ; \
-	mkdir -p "$$t/html/sample/spa" "$$t/html/sample/api" "$$t/leaf" "$$t/bin" ; \
-	cp -av src/php "$$t/leaf/php" ; \
-	cp -av dist "$$t/leaf/spa" ; \
-	cp -av api "$$t/html/sample/api" ; \
-	mv -v "$$t/leaf/spa/index.html" "$$t/leaf/spa/manifest.json" "$$t/html/sample/spa" ; \
-	cp -av bin/leaf-instance bin/rotate-jwt "$$t/bin" ; \
-	git describe --always --dirty=-M > "$$t/leaf/php/version.txt" ; \
-	( cd "$$t" ; zip -r - * ) | dd of=$@ bs=1k
+# ── deployment ──────────────────────────────────────────────────
+
+deployment/outputs.sh: ## Deploy cloud instance
+	@echo "Run OpenTofu apply" 1>&2 ; exit 1
 
 deployment.tar.gz:	build-spa	## Create a deployment tarball
 	@set -e ;t=$$(mktemp -d) ; trap "rm -rf $$t" EXIT ; \
@@ -119,7 +120,12 @@ deployment.tar.gz:	build-spa	## Create a deployment tarball
 	tar -C "$$t" -zcvf "$@" leaf
 
 deploy:	deployment.tar.gz		## deploy to remote server
-	scp deployment.tar.gz $(REMOTE_SERVER):
-	@echo \
-		'cd /mnt/data/WebApps && tar -zxvf ~/deployment.tar.gz && rm -rf leaf-old && mv leaf-rt leaf-old && mv leaf leaf-rt' \
-		| ssh $(REMOTE_SERVER) sh -x
+	@. deployment/outputs.sh ; \
+	( set -x ; ssh $${SSH_TARGET} tar -C /mnt/data/WebApps -zxf - < deployment.tar.gz ) && \
+	echo 'cd /mnt/data/WebApps && rm -rf leaf-old && mv leaf-rt leaf-old && mv leaf leaf-rt' \
+		| ssh $${SSH_TARGET} sh -xe
+
+backup:
+	. deployment/outputs.sh ; \
+	ssh $${SSH_TARGET} sudo tar -C /mnt/data -zcf - . | tee backup.tar.gz | tar ztvf -
+		
