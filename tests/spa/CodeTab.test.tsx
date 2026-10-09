@@ -44,7 +44,10 @@ function createMockCMView(body: string, onChange: () => void) {
   const dom = document.createElement('div');
   dom.className = 'cm-editor';
   return {
-    state: { doc: { toString: () => mockCMBody, length: mockCMBody.length } },
+    state: {
+      doc: { toString: () => mockCMBody, length: mockCMBody.length },
+      selection: { main: { head: 0 } },
+    },
     dispatch: mockCMDispatch,
     destroy: vi.fn(),
     dom,
@@ -222,6 +225,138 @@ describe('Error state', () => {
 
     // The error state div should NOT be present when CM loads successfully
     expect(screen.queryByText('CodeMirror failed to load')).toBeNull();
+  });
+});
+
+/* ========================================================================
+   6. Regression — navigating away from an edited note and back
+   ======================================================================== */
+
+describe('Note switching with edits', () => {
+  const noteData = {
+    created_at: 1, updated_at: 1,
+    current: 'local', created_by: '', updated_by: '',
+    meta: {},
+  } as const;
+
+  it('syncs CM to the edited note when navigating back to it', async () => {
+    let navDispatch: ReturnType<typeof useAppDispatch> | null = null;
+
+    function NavWrapper() {
+      const dispatch = useAppDispatch();
+      useEffect(() => {
+        navDispatch = dispatch;
+        dispatch({
+          type: 'NOTE_SELECTED',
+          id: 'n1',
+          content: '---\ntitle: A\n---\nbody A',
+          isSystemNote: false,
+          noteData,
+        });
+      }, []);
+      return <CodeTab />;
+    }
+
+    renderWithProviders(<NavWrapper />);
+    await waitFor(() => {
+      expect(createEditor).toHaveBeenCalled();
+      expect(capturedOnChange).not.toBeNull();
+    });
+
+    // 1. Edit note A's body in CM.  The change handler pushes the merged
+    //    content via setContent; mirror the real setContent (which
+    //    dispatches NOTE_CONTENT_CHANGED) by dispatching it here.
+    mockCMBody = 'body A edited';
+    capturedOnChange!();
+    const mergedA = mockSetContent.mock.calls[0][0] as string;
+    expect(mergedA).toContain('body A edited');
+    act(() => {
+      navDispatch!({ type: 'NOTE_CONTENT_CHANGED', content: mergedA });
+    });
+
+    // 2. Navigate to note B — CM must sync to B's body.
+    mockCMDispatch.mockClear();
+    act(() => {
+      navDispatch!({
+        type: 'NOTE_SELECTED',
+        id: 'n2',
+        content: '---\ntitle: B\n---\nbody B',
+        isSystemNote: false,
+        noteData,
+      });
+    });
+    await waitFor(() => {
+      expect(mockCMDispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ changes: expect.objectContaining({ insert: 'body B' }) }),
+      );
+    });
+    mockCMBody = 'body B';
+    mockCMDispatch.mockClear();
+
+    // 3. Navigate back to note A.  The sidebar saved our edit on the way
+    //    out, so the note's stored content equals the merged content we
+    //    pushed earlier — the same value as lastPushed.
+    act(() => {
+      navDispatch!({
+        type: 'NOTE_SELECTED',
+        id: 'n1',
+        content: mergedA,
+        isSystemNote: false,
+        noteData,
+      });
+    });
+
+    // Regression: CM must show A's edited body again, not B's.
+    await waitFor(() => {
+      expect(mockCMDispatch).toHaveBeenCalledWith(
+        expect.objectContaining({ changes: expect.objectContaining({ insert: 'body A edited' }) }),
+      );
+    });
+
+    // The title input follows the note back too.
+    const titleInput = screen.getByLabelText('Note title') as HTMLInputElement;
+    expect(titleInput.value).toBe('A');
+  });
+
+  it('syncs the title when switching between notes with identical content', async () => {
+    let navDispatch: ReturnType<typeof useAppDispatch> | null = null;
+    const sameBody = '---\ntitle: First\n---\nshared body';
+
+    function NavWrapper() {
+      const dispatch = useAppDispatch();
+      useEffect(() => {
+        navDispatch = dispatch;
+        dispatch({
+          type: 'NOTE_SELECTED',
+          id: 'n1',
+          content: sameBody,
+          isSystemNote: false,
+          noteData,
+        });
+      }, []);
+      return <CodeTab />;
+    }
+
+    renderWithProviders(<NavWrapper />);
+    await waitFor(() => {
+      expect(createEditor).toHaveBeenCalled();
+    });
+
+    act(() => {
+      navDispatch!({
+        type: 'NOTE_SELECTED',
+        id: 'n2',
+        content: '---\ntitle: Second\n---\nshared body',
+        isSystemNote: false,
+        noteData,
+      });
+    });
+
+    // Content is identical, but the title input must follow the active note.
+    await waitFor(() => {
+      const titleInput = screen.getByLabelText('Note title') as HTMLInputElement;
+      expect(titleInput.value).toBe('Second');
+    });
   });
 });
 

@@ -21,7 +21,7 @@ function replaceBody(rawContent: string, newBody: string): string {
 }
 
 export default function CodeTab() {
-  const { activeNoteContent } = useAppState();
+  const { activeNoteId, activeNoteContent } = useAppState();
   const { setContent } = useNotes();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -33,12 +33,20 @@ export default function CodeTab() {
   // If they differ, an external actor (autosave revert, server sync, etc.)
   // changed the content and we must sync it into CodeMirror.
   const lastPushedRef = useRef<string | null>(null);
+  // Tracks which note's content CodeMirror currently displays.  The echo
+  // skip above is only valid while the incoming content belongs to THIS
+  // note.  Without this check, switching away and back to a note whose
+  // stored content equals lastPushed (e.g. the note we just edited) is
+  // mistaken for an echo, and CM keeps showing the previous note's source.
+  const displayedNoteRef = useRef<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // Stable refs so the CM change handler (registered once on mount)
   // always reads the latest values without stale closures.
   const contentRef = useRef(activeNoteContent);
   contentRef.current = activeNoteContent;
+  const activeNoteIdRef = useRef(activeNoteId);
+  activeNoteIdRef.current = activeNoteId;
   const setContentRef = useRef(setContent);
   setContentRef.current = setContent;
 
@@ -76,6 +84,7 @@ export default function CodeTab() {
         const raw = contentRef.current || '';
         const fm = parseFrontmatter(raw);
         cmRef.current = mod.createEditor(containerRef.current, fm.body, handleCMChange);
+        displayedNoteRef.current = activeNoteIdRef.current;
 
         // Populate title input
         if (titleRef.current) {
@@ -98,9 +107,17 @@ export default function CodeTab() {
 
   // ── Sync external content changes → CM + title ──
   useEffect(() => {
-    // If the incoming content matches what WE last pushed to React state,
-    // this is our own change echoing back — nothing to sync.
-    if (activeNoteContent === lastPushedRef.current) return;
+    // If the incoming content matches what WE last pushed to React state AND
+    // it belongs to the note CM is currently displaying, this is our own
+    // change echoing back — nothing to sync.  The note-id check matters:
+    // after navigating to another note and back, the active note's content
+    // can still equal lastPushed (it was saved from our edit), but CM is
+    // showing the intermediate note — we must sync then.
+    const isEcho =
+      activeNoteId !== null &&
+      activeNoteId === displayedNoteRef.current &&
+      activeNoteContent === lastPushedRef.current;
+    if (isEcho) return;
 
     // activeNoteContent is string | null.  An empty note has content "" —
     // that's a valid value we must sync (clears CM).  Only bail on null.
@@ -130,7 +147,10 @@ export default function CodeTab() {
         titleRef.current.value = title;
       }
     }
-  }, [activeNoteContent]);
+
+    // CM now displays this note's content.
+    displayedNoteRef.current = activeNoteId;
+  }, [activeNoteId, activeNoteContent]);
 
   // ── Error state ──
   if (loadError) {
