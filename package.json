@@ -37,6 +37,7 @@
     "@radix-ui/react-dropdown-menu": "^2.1.16",
     "@radix-ui/react-tabs": "^1.1.13",
     "@vitejs/plugin-react": "^6.0.2",
+    "@viz-js/viz": "^3.32.0",
     "asciimath-to-latex": "^0.5.1",
     "dexie": "^3.2.6",
     "eta": "^4.6.0",

@@ -43,6 +43,7 @@ $spa_config = [
 	    'deflist',		// for definition lists (Term / : Definition);
 	    'footnote',		// for [^label] and ^[inline] footnotes;
 	    'mermaid',		// for Mermaid diagrams (flowchart, sequence, ER, gantt, etc.);
+	    'graphviz',		// for Graphviz DOT diagrams (lazy-loaded WASM renderer);
 	    'mathjax',		// for MathJax rendering (TeX/LaTeX and AsciiMath);
 	    'spreadsheet',	// for CSV spreadsheet with formula evaluation;
 	    'multimdtable',	// for colspan/rowspan/captions;

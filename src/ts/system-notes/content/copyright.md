@@ -42,6 +42,7 @@ SOFTWARE.
 | [KaTeX](https://github.com/KaTeX/KaTeX/blob/main/LICENSE) | MIT |
 | [Mermaid](https://github.com/mermaid-js/mermaid/blob/develop/LICENSE) | MIT |
 | [svgbob-wasm](https://github.com/agoose77/svgbob-wasm/blob/main/LICENSE) | MIT |
+| [Viz.js](https://github.com/mdaines/viz-js/blob/main/LICENSE) | MIT |
 | [turndown](https://github.com/mixmark-io/turndown/blob/main/LICENSE) | MIT |
 | [hot-formula-parser](https://github.com/LesterLyu/hot-formula-parser/blob/master/LICENSE) | MIT |
 | [papaparse](https://github.com/mholt/PapaParse/blob/master/LICENSE) | MIT |

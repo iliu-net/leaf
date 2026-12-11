@@ -71,6 +71,7 @@ const _pluginRegistry: Record<string, () => Promise<(md: MarkdownIt, ...args: an
   deflist:   () => import('./extensions/deflist.js').then(m => m.default),
   emoji:     () => import('./extensions/emoji.js').then(m => m.default),
   footnote:  () => import('./extensions/footnote.js').then(m => m.default),
+  graphviz:  () => import('./extensions/graphviz.js').then(m => m.default),
   highlight: () => import('./extensions/highlight.js').then(m => m.default),
   'inline-extras': () => import('./extensions/inline-extras.js').then(m => m.default),
   mathjax:   () => import('./extensions/mathjax.js').then(m => m.default),
