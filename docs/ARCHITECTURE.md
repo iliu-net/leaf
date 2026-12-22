@@ -301,18 +301,18 @@ Generated from `requirements/` on 2026-05-31.
 │  │  ┌───────────────────────────┐   ││      │                             │
 │  │  │ POST /api/sync            │───┼┼──────┼──► ┌───────────────────┐   │
 │  │  │ { baseRevision,           │   ││      │   │ sync.php          │   │
-│  │  │   syncedRevision,         │   ││      │   │                   │   │
-│  │  │   changes: [             │   ││      │   │ 1. Apply incoming  │   │
-│  │  │     {type:1|2|3|4,       │   ││      │   │    changes         │   │
-│  │  │      key, obj}           │   ││      │   │    (last-write-wins│   │
-│  │  │   ]}                     │   ││      │   │     version chain) │   │
-│  │  └───────────────────────────┘   ││      │   │                   │   │
-│  │                                  ││      │   │ 2. Read changelog │   │
-│  │  pull():                         ││      │   │    since syncedRev │   │
-│  │  ┌───────────────────────────┐   ││      │   │                   │   │
-│  │  │ Response:                 │◄──┼┼──────┼───│ 3. Deduplicate    │   │
-│  │  │ { changes: [...],         │   ││      │   │    per note id     │   │
-│  │  │   currentRevision: N }    │   ││      │   │                   │   │
+│  │  │   syncedRevision,         │   ││      │   │ 0. Flush foreign  │   │
+│  │  │   changes: [             │   ││      │   │     stages (git)   │   │
+│  │  │     {type:1|2|3|4,       │   ││      │   │                    │   │
+│  │  │      key, obj}           │   ││      │   │  1. Apply incoming │   │
+│  │  │   ]}                     │   ││      │   │     changes        │   │
+│  │  └───────────────────────────┘   ││      │   │(last-write-wins)  │   │
+│  │                                  ││      │   │    version chain) │   │
+│  │  pull():                         ││      │   │                    │   │
+│  │  ┌───────────────────────────┐   ││      │   │ 2. Read changelog │   │
+│  │  │ Response:                 │◄──┼┼──────┼───│    since syncedRev│   │
+│  │  │ { changes: [...],         │   ││      │   │                    │   │
+│  │  │   currentRevision: N }    │   ││      │   │ 3. Dedup per note │   │
 │  │  └───────────┬───────────────┘   ││      │   │ 4. Return changes │   │
 │  │              │                   ││      │   └───────────────────┘   │
 │  │              ▼                   ││      │                             │
@@ -340,11 +340,13 @@ Change Types:
   DEXIE_RENAME = 4   (renamed_to + renamed_by)
 
 Server Bootstrap (syncedRevision=0):
-  Filesystem scan → live notes as CREATE + tombstones as DELETE
+  Flush foreign staged writes (git) → filesystem scan →
+  live notes as CREATE + tombstones as DELETE
   (O(notes) — no changelog scan)
 
 Server Incremental (syncedRevision ≥ earliest_rev):
-  Changelog scan → deduplicate per key → send final state only
+  Flush foreign staged writes (git) → changelog scan →
+  deduplicate per key → send final state only
 
 Server Stale (0 < syncedRevision < earliest_rev):
   HTTP 409 STALE_REVISION → client re-bootstraps

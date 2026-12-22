@@ -18,6 +18,9 @@
  *   - Commits are immutable (no version-overwrite edge cases).
  *   - Write-ahead staging (.meta files) debounces rapid same-device
  *     saves — git commits happen on flush triggers, not at write time.
+ *   - Sync pulls by a different client publish foreign staged writes
+ *     (flushPendingStages) before the revision snapshot, so other
+ *     clients see committed state rather than unpublished content.
  *   - The changelog is committed to git but always trails by one entry
  *     (the working-tree copy has the full truth).
  *   - .deleted markers carry deleted_at / deleted_by metadata that
@@ -325,12 +328,31 @@ class GitStorage implements StorageInterface
         string $author
     ): string {
         $lock = $this->gitLock();
+        try {
+            return $this->gitCommitLocked($toAdd, $toRemove, $message, $author);
+        } finally {
+            $this->gitUnlock($lock);
+        }
+    }
 
+    /**
+     * gitCommit() without lock management — the caller MUST hold the git
+     * lock (gitLock/gitUnlock).  Exists so storageFlushStage() can keep
+     * the entire flush sequence (check .meta → commit → changelog append
+     * → unlink) atomic under one lock acquisition, preventing two
+     * concurrent sync requests from double-flushing the same stage
+     * (the second commit would fail with "nothing to commit").
+     */
+    private function gitCommitLocked(
+        array $toAdd,
+        array $toRemove,
+        string $message,
+        string $author
+    ): string {
         // Stage files to add
         foreach ($toAdd as $pathspec) {
             $this->gitExec(['add', '--', $pathspec], $rc);
             if ($rc !== 0) {
-                $this->gitUnlock($lock);
                 throw new \RuntimeException("GitStorage: git add failed for {$pathspec}");
             }
         }
@@ -351,13 +373,10 @@ class GitStorage implements StorageInterface
         $this->gitExec(['commit', "--author={$authorArg}", "-m", $message], $rc);
 
         if ($rc !== 0) {
-            $this->gitUnlock($lock);
             throw new \RuntimeException("GitStorage: git commit failed");
         }
 
-        $sha = trim(implode('', $this->gitExec(['rev-parse', 'HEAD'])));
-        $this->gitUnlock($lock);
-        return $sha;
+        return trim(implode('', $this->gitExec(['rev-parse', 'HEAD'])));
     }
 
     // ── Convenience wrappers around gitCommit ──────────────────────────
@@ -369,12 +388,26 @@ class GitStorage implements StorageInterface
      */
     private function gitCommitMd(string $id, string $content, string $author, string $message): string
     {
+        $lock = $this->gitLock();
+        try {
+            return $this->gitCommitMdLocked($id, $content, $author, $message);
+        } finally {
+            $this->gitUnlock($lock);
+        }
+    }
+
+    /**
+     * gitCommitMd() without lock management — caller MUST hold the git
+     * lock.  Used by storageFlushStage() (see gitCommitLocked()).
+     */
+    private function gitCommitMdLocked(string $id, string $content, string $author, string $message): string
+    {
         $fsPath = $this->notePath($id);
         $dir    = dirname($fsPath);
         if (!is_dir($dir)) mkdir($dir, 0755, true);
         file_put_contents($fsPath, $content);
 
-        return $this->gitCommit(
+        return $this->gitCommitLocked(
             [$this->gitPathspec($id, 'md')],
             [],
             $message,
@@ -496,8 +529,14 @@ class GitStorage implements StorageInterface
      * Flush a staged .meta — commits the .md content, appends a changelog
      * entry, then removes the .meta file.  Returns the new commit SHA.
      *
-     * Called by triggers: read-side (different viewer), write-side
-     * (different client/date), DELETE, RENAME, and housekeeping.
+     * Called by triggers: changelog-read (flushPendingStages), read-side
+     * (different viewer), write-side (different client/date), DELETE,
+     * RENAME, and housekeeping.
+     *
+     * Holds the git lock across the WHOLE sequence (check → commit →
+     * changelog append → unlink) so concurrent requests cannot flush the
+     * same .meta twice — the second caller re-checks under the lock, sees
+     * the .meta gone, and returns the existing commit SHA.
      */
     private function storageFlushStage(string $id): string
     {
@@ -507,35 +546,46 @@ class GitStorage implements StorageInterface
             return $this->gitLogLastSha($id) ?? '';
         }
 
-        $meta = json_decode(file_get_contents($metapath), true);
-        if (!is_array($meta)) {
+        $lock = $this->gitLock();
+        try {
+            // Re-check after acquiring the lock — another request may
+            // have flushed and unlinked the .meta while we waited.
+            if (!file_exists($metapath)) {
+                return $this->gitLogLastSha($id) ?? '';
+            }
+
+            $meta = json_decode(file_get_contents($metapath), true);
+            if (!is_array($meta)) {
+                unlink($metapath);
+                return $this->gitLogLastSha($id) ?? '';
+            }
+
+            $author  = $meta['author'] ?? 'unknown';
+            $baseSha = $meta['base_commit'] ?? null;
+
+            $notePath = $this->notePath($id);
+            $content  = file_exists($notePath) ? file_get_contents($notePath) : '';
+
+            $type    = ($baseSha === null) ? 'CREATE' : 'UPDATE';
+            $message = "{$type} {$id}";
+
+            $sha = $this->gitCommitMdLocked($id, $content, $author, $message);
+
+            // Append changelog entry (dirty — will be committed by the NEXT operation)
+            $this->changelogAppend([
+                'rev'          => $this->changelogNextRev(),
+                'version'      => $sha,
+                'file'         => $id,
+                'type'         => $type,
+                'ts'           => time(),
+                'prev_version' => $baseSha,
+            ]);
+
             unlink($metapath);
-            return $this->gitLogLastSha($id) ?? '';
+            return $sha;
+        } finally {
+            $this->gitUnlock($lock);
         }
-
-        $author  = $meta['author'] ?? 'unknown';
-        $baseSha = $meta['base_commit'] ?? null;
-
-        $notePath = $this->notePath($id);
-        $content  = file_exists($notePath) ? file_get_contents($notePath) : '';
-
-        $type    = ($baseSha === null) ? 'CREATE' : 'UPDATE';
-        $message = "{$type} {$id}";
-
-        $sha = $this->gitCommitMd($id, $content, $author, $message);
-
-        // Append changelog entry (dirty — will be committed by the NEXT operation)
-        $this->changelogAppend([
-            'rev'          => $this->changelogNextRev(),
-            'version'      => $sha,
-            'file'         => $id,
-            'type'         => $type,
-            'ts'           => time(),
-            'prev_version' => $baseSha,
-        ]);
-
-        unlink($metapath);
-        return $sha;
     }
 
     /**
@@ -950,6 +1000,49 @@ class GitStorage implements StorageInterface
         // Git commits are immutable — no exclusive flag to clear.
         // This is a deliberate no-op.  See docs/TODO/git-storage.md §
         // "Key Simplification: Commits Are Immutable".
+    }
+
+    /**
+     * Flush staged writes that were staged by a different client, so a
+     * reading client sees committed state rather than unpublished content.
+     *
+     * Called by sync.php BEFORE the revision snapshot is taken, so the
+     * changelog entries produced here are included in the response's
+     * currentRevision and change list.
+     */
+    public function flushPendingStages(int $readerClientId): int
+    {
+        // An unattributed reader (client_id=0) cannot be compared
+        // against stage ownership — never publish anything on their
+        // behalf (same guard as the read-side trigger in getNoteFull).
+        if ($readerClientId === 0) return 0;
+        if (!is_dir($this->notesDir)) return 0;
+
+        $flushed  = 0;
+        $iterator = new RecursiveIteratorIterator(
+            new RecursiveDirectoryIterator($this->notesDir, RecursiveDirectoryIterator::SKIP_DOTS)
+        );
+        foreach ($iterator as $file) {
+            if ($file->getExtension() !== 'meta') continue;
+            if (!is_file($file->getPathname())) continue;
+
+            // Reconstruct the note ID from the file path
+            $relative = substr($file->getPathname(), strlen($this->notesDir));
+            $relative = preg_replace('/\.meta$/', '', $relative);
+            $id = str_replace('/', ':', $relative);
+
+            $meta = json_decode(file_get_contents($file->getPathname()), true);
+            if (is_array($meta) && ($meta['client_id'] ?? 0) === $readerClientId) {
+                continue;   // reader owns this stage — leave it unpublished
+            }
+
+            // Foreign or corrupt stage → publish it.  storageFlushStage()
+            // is idempotent and lock-guarded, so concurrent sync requests
+            // are safe.
+            $this->storageFlushStage($id);
+            $flushed++;
+        }
+        return $flushed;
     }
 
     // ── Version history (StorageInterface) ─────────────────────────────

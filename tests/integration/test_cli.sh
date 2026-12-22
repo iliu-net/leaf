@@ -151,7 +151,7 @@ for attempt in $(seq 1 5); do
     CLONE_PID=""
 done
 [ -n "$CLONE_PID" ] || fail "setup: clone server failed to start after 5 attempts"
-trap 'kill "$CLONE_PID" 2>/dev/null; rm -rf "$CLONE_DIR"' EXIT
+trap 'kill "$CLONE_PID" 2>/dev/null || true; rm -rf "$CLONE_DIR" || true' EXIT
 
 CLONE_URL="http://127.0.0.1:$CLONE_PORT"
 

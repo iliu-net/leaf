@@ -83,6 +83,17 @@ interface StorageInterface
      */
     public function markVersionSeen(string $id, int $clientId): void;
 
+    /**
+     * Flush staged writes that belong to a different client, so the
+     * requesting client sees committed state rather than unpublished
+     * content.  Backends without a staging layer return 0 immediately.
+     *
+     * @param int $readerClientId  Sync client ID of the reading client.
+     *                             0 means unattributed — nothing is flushed.
+     * @return int  Number of staged writes flushed
+     */
+    public function flushPendingStages(int $readerClientId): int;
+
     // ── Version history ────────────────────────────────────────────────
 
     /** Return version metadata for all versions of a note, newest first. */

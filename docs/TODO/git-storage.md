@@ -119,13 +119,13 @@ Alice's laptop (client_id=7) syncs — server sees X.meta, client_id=3 ≠ 7
 
 | Trigger | Behaviour |
 |---|---|
-| **Different client_id reads** | Flush the stage (commit + unlink `.meta`) so the reader sees the published content |
+| **Different client_id reads** | Two paths: **(a) sync pull** — `flushPendingStages($clientId)` flushes every `.meta` whose `client_id` ≠ reader before the revision snapshot, so the flushed changelog entries land in the same response; **(b) direct note read** — `getNoteFull`'s read-side trigger flushes a single note's `.meta` when `clientId ≠ meta.client_id` |
 | **Date change on write** | Old `.meta` has yesterday's date → flush old stage → write new content + fresh `.meta` for today |
 | **Different client_id writes** | Flush the original client's stage → then stage the new client's content |
 | **DELETE** | Flush any staged content first → then `git rm` + commit deletion |
 | **RENAME** | Flush any staged content first → then `git mv` + commit rename |
-| **Bootstrap** (`syncedRevision===0`) | No separate flush step needed. `getNoteFull`'s read-side trigger flushes each note's `.meta` as it's read (when `clientId ≠ meta.client_id`). Every note in the bootstrap response is either already committed or committed on-the-fly. |
-| **Maintenance** (TTL-based) | `storage_housekeeping()` — flush `.meta` files older than `STAGE_FLUSH_HOURS` (config.php, default 12 h) |
+| **Bootstrap** (`syncedRevision===0`) | `flushPendingStages()` runs first and publishes foreign stages; `getNoteFull`'s read-side trigger remains as a per-note safety net.  Every note in the bootstrap response is committed. |
+| **Maintenance** | `storage_housekeeping()` — flushes ALL staged `.meta` files (no age check), purges expired tombstones, and commits the trailing changelog entry.  Backstop for stages no reader ever triggers |
 
 ### `.meta` File Format
 
@@ -187,6 +187,31 @@ function storage_get_note_full(string $id, int $clientId): ?array {
     // ... normalize into flat shape (content, version, prev, ...) ...
 }
 ```
+
+### Changelog-Read Trigger (sync pull)
+
+The per-note read-side trigger only fires when a note is actually read —
+a quiet staged note can stay unpublished until housekeeping.  To publish
+pending work on every sync, `sync.php` calls `flushPendingStages($clientId)`
+BEFORE taking the revision snapshot:
+
+1. Enumerate all `.meta` files under `notes/`.
+2. Flush every stage whose `client_id` ≠ the requesting client.
+   `client_id === 0` means unattributed → flush nothing.
+3. Each flush appends a changelog entry; because this runs before
+   `changelogCurrentRev()` / `changelogSince()` are read, the entries are
+   included in the response's `currentRevision` and change list.
+
+```php
+// sync.php — before applying client changes and before the snapshot
+storage()->flushPendingStages($client_id);
+```
+
+`storageFlushStage()` holds the git lock across the whole sequence
+(check `.meta` still exists → commit → append changelog → unlink), so
+concurrent sync requests cannot double-flush the same stage — the second
+caller re-checks under the lock, sees the `.meta` gone, and returns the
+existing commit SHA.
 
 ---
 
@@ -346,8 +371,9 @@ internals differ.
 | `storage_list_deleted_notes()` | Globs `.deleted` markers |
 | `storage_purge_deleted_notes()` | Unlinks `.deleted` markers older than TTL |
 | `storage_hard_delete_note()` | Unlinks `.deleted` marker |
-| `storage_flush_stage($id)` | **New.** Commits staged `.md` + unlinks `.meta` + writes changelog entry. Returns SHA. |
-| `storage_flush_all_stages()` | **New.** Internal utility. Flushes every `.meta` file. Used by `housekeeping()` for TTL-based flushes; not needed at bootstrap (read-side triggers handle it per-note). |
+| `storage_flush_stage($id)` | **New.** Commits staged `.md` + unlinks `.meta` + writes changelog entry. Returns SHA.  Holds the git lock across the whole sequence. |
+| `storage_flush_all_stages()` | **New.** Internal utility. Flushes every `.meta` file. Used by `housekeeping()`. |
+| `flushPendingStages($clientId)` | **New.** Sync-pull trigger. Flushes every `.meta` whose `client_id` ≠ `$clientId` (0 = unattributed → flush nothing). Called by `sync.php` before the revision snapshot; returns the number of stages flushed. |
 
 ### Deleted Functions
 
@@ -477,10 +503,11 @@ All git mutating operations MUST be serialized with `flock` on a dedicated
 lock file (`DATA_ROOT . '.git-lock'`).  Reads (`git log`, `git show`) do not
 need the lock.
 
-The `changelog.jsonl` append also happens inside the git lock (it's called
-right after `git_commit_file()` returns, which holds the lock).  The existing
-`flock` inside `changelog_append()` provides defense-in-depth but the git
-lock ensures changelog append and git commit don't interleave.
+Flush-triggered changelog appends happen inside the git lock —
+`storageFlushStage()` holds it across the whole sequence (check `.meta`
+still exists → commit → append → unlink).  Other appends (CREATE, UPDATE,
+DELETE, RENAME) run after the commit returns; the `flock` inside
+`changelog_append()` guards against torn lines in those paths.
 
 ---
 
@@ -505,11 +532,12 @@ Only the values change — structure is identical:
 
 ### Bootstrap (`syncedRevision === 0`)
 
-1. `storage_list_notes()` + `storage_get_note_full()` — read all `.md`
+1. `flushPendingStages($clientId)` publishes every stage owned by other
+   clients (runs in sync.php before this branch).
+2. `storage_list_notes()` + `storage_get_note_full()` — read all `.md`
    files, batch query git for per-file metadata.  `getNoteFull`'s
-   read-side trigger flushes any staged `.meta` for each note on-the-fly
-   (when `clientId ≠ meta.client_id`), so no separate flush step is needed.
-2. Build CREATE changes as before (same code path as flat-file backend)
+   read-side trigger remains as a per-note safety net.
+3. Build CREATE changes as before (same code path as flat-file backend)
 
 ### Conflict Detection
 
@@ -631,11 +659,13 @@ not yet a committed version).
    fast path for sync regardless of history size.
 
 5. **Staging TTL.**
-   RESOLVED: `.meta` files auto-flush after `STAGE_FLUSH_HOURS` (defined in
-   `config.php`, default 12 hours).  `storage_housekeeping('sync')` is the
-   designated hook (called daily from sync.php's purge block).  Bootstrap
-   (`syncedRevision===0`) also handles stale stages so they don't survive
-   restarts regardless of TTL.
+   RESOLVED (revised): `STAGE_FLUSH_HOURS` selects staging mode — `0`
+   commits immediately (tests), `> 0` stages rapid same-device saves.
+   There is NO age-based TTL in the implementation: `storage_housekeeping()`
+   flushes ALL staged `.meta` files (called daily from sync.php's purge
+   block).  Any sync pull by a different client flushes sooner via
+   `flushPendingStages()`; bootstrap (`syncedRevision===0`) also publishes
+   stages so they don't survive restarts.
 
 6. **Concurrent git index corruption.**
    RESOLVED: `flock`-serialized writes.  Reads are lock-free and read

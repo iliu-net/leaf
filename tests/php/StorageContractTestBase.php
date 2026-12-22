@@ -927,6 +927,36 @@ abstract class StorageContractTestBase extends TestCase
     }
 
     /**
+     * git-storage concern: when a client reads the changelog (syncs),
+     * staged writes owned by a DIFFERENT client are flushed first so the
+     * reader sees committed state.  flushPendingStages is the contract
+     * entry point — backends without a staging layer return 0.
+     */
+    #[Test]
+    public function flushPendingStages_returnsNonNegativeInt(): void
+    {
+        storage()->putNoteLogged('note', 'content', 'alice', 1, 'local');
+
+        $flushed = storage()->flushPendingStages(2);
+
+        $this->assertIsInt($flushed);
+        $this->assertGreaterThanOrEqual(0, $flushed);
+    }
+
+    /**
+     * git-storage concern: an unattributed reader (client_id=0) cannot
+     * be compared against stage ownership and must never trigger flushes.
+     */
+    #[Test]
+    public function flushPendingStages_anonymousReaderFlushesNothing(): void
+    {
+        storage()->putNoteLogged('note', 'content', 'alice', 1, 'local');
+
+        $this->assertSame(0, storage()->flushPendingStages(0),
+            'client_id=0 must not trigger flushes on any backend');
+    }
+
+    /**
      * git-storage concern: the $viewer parameter triggers staging
      * flushes when viewer ≠ staged author.  The contract must accept
      * any viewer identity without error on every contract function.

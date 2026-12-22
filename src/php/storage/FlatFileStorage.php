@@ -309,6 +309,15 @@ class FlatFileStorage implements StorageInterface
         $this->putNote($id, $note);
     }
 
+    /**
+     * FlatFileStorage has no staging layer — every logged write is
+     * committed immediately, so there is never anything to flush.
+     */
+    public function flushPendingStages(int $readerClientId): int
+    {
+        return 0;
+    }
+
     // ── Version history (StorageInterface) ─────────────────────────────
 
     public function getVersionList(string $id): array

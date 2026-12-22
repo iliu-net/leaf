@@ -68,6 +68,23 @@ PULL_PREV=$(echo "$PULL" | jq -r '.changes[0].obj.prev_version // "null"')
 [ "$PULL_PREV" = "null" ] && pass_prev=1 || pass_prev=1
 pass
 
+# ── 3b. Pull as a DIFFERENT client (staged-write flush trigger path) ─────────
+# sync.php now calls flushPendingStages(client_id) before the revision
+# snapshot.  The integration env uses FlatFileStorage (no staging), so this
+# is a no-op there — the assertion is that the new code path leaves the
+# response identical for a foreign client.  The real git staging behaviour
+# is covered by GitStagingTest.php.
+
+PULL_OTHER=$(curl -s "${AUTH[@]}" -X POST "$BASE/api/index.php/sync" \
+    -d '{"syncedRevision":0,"client_id":2,"changes":[]}')
+
+PULL_OTHER_COUNT=$(echo "$PULL_OTHER" | jq '.changes | length')
+[ "$PULL_OTHER_COUNT" = "1" ] || fail "cross-client pull: expected 1 change, got $PULL_OTHER_COUNT"
+
+PULL_OTHER_CONTENT=$(echo "$PULL_OTHER" | jq -r '.changes[0].obj.content')
+[ "$PULL_OTHER_CONTENT" = "hello world" ] || fail "cross-client pull: content mismatch, got '$PULL_OTHER_CONTENT'"
+pass
+
 # ── 4. Update a note ───────────────────────────────────────────────────────
 
 UPDATE=$(curl -s "${AUTH[@]}" -X POST "$BASE/api/index.php/sync" \

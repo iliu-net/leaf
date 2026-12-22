@@ -228,6 +228,89 @@ class GitStagingTest extends TestCase
         $this->assertTrue($this->hasMeta('note'));
     }
 
+    // ── Changelog-read flush trigger (flushPendingStages) ─────────────
+
+    #[Test]
+    public function flushPendingStages_differentClientFlushesForeignStage(): void
+    {
+        // First write commits (CREATE); second write stages (UPDATE)
+        $this->storage->putNoteLogged('note', 'init', 'alice', 1, 'local');
+        $this->storage->putNoteLogged('note', 'alice staged', 'alice', 1, 'local');
+
+        $before = $this->storage->changelogCurrentRev();
+
+        // Bob's sync read publishes Alice's stage
+        $flushed = $this->storage->flushPendingStages(2);
+
+        $this->assertSame(1, $flushed);
+        $this->assertFalse($this->hasMeta('note'), 'Stage must be flushed');
+        $this->assertGreaterThan($before, $this->storage->changelogCurrentRev(),
+            'Flush must append a changelog entry');
+
+        $note = $this->storage->getNoteFull('note', 2);
+        $this->assertSame('alice staged', $note['content']);
+        $this->assertNotEmpty($note['version'], 'Flushed UPDATE has a commit SHA');
+    }
+
+    #[Test]
+    public function flushPendingStages_ownStageStaysUnpublished(): void
+    {
+        $this->storage->putNoteLogged('note', 'init', 'alice', 1, 'local');
+        $this->storage->putNoteLogged('note', 'my staged content', 'alice', 1, 'local');
+        $before = $this->storage->changelogCurrentRev();
+
+        // The author's own sync read must not publish their own stage
+        $flushed = $this->storage->flushPendingStages(1);
+
+        $this->assertSame(0, $flushed);
+        $this->assertTrue($this->hasMeta('note'), 'Own stage must stay unpublished');
+        $this->assertSame($before, $this->storage->changelogCurrentRev());
+    }
+
+    #[Test]
+    public function flushPendingStages_anonymousReaderFlushesNothing(): void
+    {
+        $this->storage->putNoteLogged('note', 'init', 'alice', 1, 'local');
+        $this->storage->putNoteLogged('note', 'staged', 'alice', 1, 'local');
+
+        $this->assertSame(0, $this->storage->flushPendingStages(0));
+        $this->assertTrue($this->hasMeta('note'), 'client_id=0 must not flush');
+    }
+
+    #[Test]
+    public function flushPendingStages_mixedOwnershipFlushesOnlyForeignStages(): void
+    {
+        $this->storage->putNoteLogged('a', 'init a', 'alice', 1, 'local');
+        $this->storage->putNoteLogged('b', 'init b', 'bob', 2, 'local');
+        $this->storage->putNoteLogged('a', 'alice staged', 'alice', 1, 'local');
+        $this->storage->putNoteLogged('b', 'bob staged', 'bob', 2, 'local');
+
+        // Bob (client 2) syncs: Alice's stage flushes, Bob's own stays
+        $flushed = $this->storage->flushPendingStages(2);
+
+        $this->assertSame(1, $flushed);
+        $this->assertFalse($this->hasMeta('a'), "Alice's stage flushed");
+        $this->assertTrue($this->hasMeta('b'), "Bob's own stage stays unpublished");
+
+        $noteA = $this->storage->getNoteFull('a', 2);
+        $this->assertSame('alice staged', $noteA['content']);
+    }
+
+    #[Test]
+    public function flushPendingStages_doubleFlushIsSafeAndIdempotent(): void
+    {
+        $this->storage->putNoteLogged('note', 'init', 'alice', 1, 'local');
+        $this->storage->putNoteLogged('note', 'staged', 'alice', 1, 'local');
+
+        // First flush publishes the stage
+        $this->assertSame(1, $this->storage->flushPendingStages(2));
+
+        // Second flush finds nothing to do — no duplicate entry, no error
+        $rev = $this->storage->changelogCurrentRev();
+        $this->assertSame(0, $this->storage->flushPendingStages(2));
+        $this->assertSame($rev, $this->storage->changelogCurrentRev());
+    }
+
     // ── Write-side trigger ──────────────────────────────────────────
 
     #[Test]

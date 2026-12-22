@@ -262,6 +262,16 @@ foreach ($client_changes as $change) {
     }
 }
 
+// ── Step 0.5: Publish staged writes owned by other clients ──
+//
+// The git backend stages rapid same-device saves in .meta files with no
+// git commit or changelog entry, so other clients cannot see them until
+// a flush trigger fires.  Flush every stage that does NOT belong to the
+// requesting client now — BEFORE the revision snapshot below — so the
+// flushed changelog entries are included in currentRevision and in the
+// changelogSince() window.  No-op on backends without staging.
+storage()->flushPendingStages($client_id);
+
 // ── Step 1: Apply client changes ─────────────
 foreach ($client_changes as $change) {
     apply_client_change($change, $author, $client_id);
