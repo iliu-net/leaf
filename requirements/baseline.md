@@ -1,8 +1,18 @@
 # Leaf — Requirements Specification
 
-**Version:** 2.1
-**Status:** Current implementation
+**Version:** 3.0
+**Status:** Current implementation — reflects the codebase as of commit `4abb40a` ("End of August changes", 2026-08-30)
 **Purpose:** Sufficient detail to recreate the full application from scratch
+
+> **Revision note:** This version replaces baseline 2.1, which described the
+> pre-React DOM-based SPA (esbuild single bundle, textarea editor, flat-file
+> `api.php` endpoints).  Since then the SPA was rewritten in React + Vite +
+> CodeMirror and the PHP backend was re-architected around a single entry
+> point with pluggable storage backends.  Feature-level detail lives in the
+> numbered change documents (`change002`–`change038`), `php-backend.md`
+> (backend requirements), `api-protocol.md` (wire protocol), and the
+> markdown documents (`markdown.md`, `markdown-plugin-architecture.md`).
+> This document is the architecture-level baseline that ties them together.
 
 ---
 
@@ -10,82 +20,91 @@
 
 A collaborative, offline-capable, plaintext notes web application called **Leaf**. Multiple authenticated users share a single set of notes. The application works fully offline and syncs changes automatically when connectivity is restored. Note content is treated as opaque by the server, enabling end-to-end encryption as a future addition.
 
+The client is a React 19 SPA (built with Vite) with a CodeMirror 6 editor and a markdown-it rendering pipeline with lazy-loaded renderers (mermaid, math, svgbob, spreadsheets). The backend is PHP 8.x with a single entry point (`api/index.php`), a PATH_INFO router, and pluggable storage (flat files or flat files + Git) and audit backends behind interfaces.
+
 ---
 
 ## 2. Architecture
 
 ### 2.1 Deployment Model
 
-- Hosted on shared PHP hosting (e.g. Namecheap) running PHP 8.x with LiteSpeed/Apache and Phusion Passenger
-- **Build step required:** TypeScript sources compiled to a single JS bundle via esbuild (run `make build-spa` before deploy)
-- No database — flat files only (designed for future MySQL migration via a storage abstraction layer)
-- The SPA frontend may be deployed in a subdirectory (e.g. `/v6/spa/`)
-  and PHP backend in a different subdirectory (e.g. `/v6/api/`) — all paths must be relative-safe
-- Data directory (`data/`) should be placed outside web root in production
+- Hosted on shared PHP hosting (e.g. Namecheap) running PHP 8.x with LiteSpeed/Apache and Phusion Passenger; also deployable to a cloud VM via Terraform (see §13)
+- **Build step required:** TypeScript/React sources compiled by Vite into `dist/` (run `make build-spa` before deploy)
+- No database — flat files only, behind the `StorageInterface` abstraction (future MySQL backend possible without consumer changes)
+- **Per-instance layering:** everything in `src/` and `dist/` is shared; an instance is a small `api/` directory (own `index.php` + `config.php`) plus a copied `index.html` with per-instance branding and `window.LEAF_CONFIG` (`apiBase`, optional `namespace`). All paths are relative-safe — the SPA may live at e.g. `/v6/spa/` and the API at `/v6/api/`
+- Data directory (`leaf-data/` by default) should be placed outside web root in production
 
 ### 2.2 Technology Stack
 
-**Backend:** PHP 8.x, flat files, JSONL changelog
-**Frontend:** TypeScript 5.x compiled to ES2020 via esbuild, Dexie 3.x (IndexedDB wrapper), no JS framework
-**Build tooling:** esbuild (bundling), tsc (type checking only, noEmit), pnpm (package manager)
-**Auth:** JWT (HS256) access tokens + httpOnly refresh token cookie
-**PWA:** Service worker with cache-first shell, manifest, installable
+**Backend:** PHP 8.x, flat files + JSONL changelog, `StorageInterface` with two backends (flat-file, Git), audit log via `AuditInterface`, JWT (HS256) auth with rotating refresh tokens
+**Frontend:** React 19 + TypeScript 5.x (ES2020 output), Vite 8, CodeMirror 6, Dexie 3.x (IndexedDB), markdown-it 14, Radix UI primitives, `@headless-tree/react`
+**State:** Single React Context + `useReducer` (`AppContext`), pub/sub `change-bus` for cross-tab and module decoupling
+**Build tooling:** Vite (bundling), `tsc --noEmit` (type checking), pnpm (package manager)
+**PWA:** `vite-plugin-pwa` (Workbox) service worker with cache-first shell, manifest, installable
 **Sync:** Custom poll-based queue (no Dexie Observable / Dexie Syncable)
-**Test frameworks:** Vitest + jsdom (frontend), PHPUnit (backend), shell scripts (integration)
+**Test frameworks:** Vitest 3 + jsdom + React Testing Library (frontend), PHPUnit (backend), shell scripts (integration)
 
 ### 2.3 File Layout on Disk
 
 ```
-/deploy-root/
-  data/                   ← runtime data (should be outside web root in production)
-    users.htpasswd          ← bcrypt user store
-    refresh_tokens.json     ← active refresh tokens
-    notes/                  ← note JSON files (auto-created)
-    changelog.jsonl         ← append-only change log (auto-created)
-  api/
-    config.php              ← all paths, JWT settings, CORS policy
-    config.php-sample       ← sample config with placeholder JWT_SECRET
-    storage.php             ← storage abstraction (all file I/O)
-    api.php                 ← REST API endpoints
-    sync.php                ← sync endpoint
-    auth.php                ← login / refresh / logout
-    auth_guard.php          ← JWT verification guard
-    jwt.php                 ← JWT encode/decode (no library)
-    users.php               ← validate_user() interface
-    adduser.php             ← CLI user management tool
-  src/                    ← TypeScript source (not deployed)
-    ts/
-      app.ts                ← entry point
-      notes.ts              ← data access layer
-      db.ts                 ← Dexie schema and IndexedDB helpers
-      auth.ts               ← token management
-      sync.ts               ← offline queue and poll loop
-      store.ts              ← reactive state
-      ui.ts                 ← DOM layer
-      utils.ts              ← shared utilities
-      frontmatter.ts        ← frontmatter parsing, serialization, and pending-meta state
-      raw-panel.ts          ← raw (textarea) tab panel
-      meta-panel.ts         ← meta (structured metadata) tab panel
-      tree.ts               ← collapsible tree view sidebar
-      view.ts               ← SidebarView interface and event handler types
-    package.json
+/checkout/
+  api/                      ← per-instance API directory (the only per-instance PHP)
+    index.php                 ← single entry point (loads config.php, then src/php/router.php)
+    config.php-sample         ← sample config (paths, JWT, spa_config, backend selection)
+    config.php                ← generated by `make config-php` from the sample
+  src/
+    php/                      ← shared backend code (all request logic lives here)
+      router.php              ← PATH_INFO dispatcher + CLI subcommand dispatch
+      auth.php  sync.php  trash.php  history.php  spa-config.php
+      jwt.php  users.php  auth_guard.php  cors.php  http-helpers.php
+      storage.php             ← storage() accessor (storage_set() wiring)
+      storage/
+        StorageInterface.php  ← backend contract
+        FlatFileStorage.php   ← default backend (JSON files + JSONL changelog)
+        GitStorage.php        ← Git backend (server-visible markdown, no E2EE)
+      audit.php               ← audit() accessor
+      audit/
+        AuditInterface.php  FlatFileAudit.php
+      adduser_impl.php  cron_impl.php  instance_impl.php  notes_impl.php
+      rotatejwt_impl.php  spacfg_impl.php   ← CLI subcommands
+    ts/                       ← SPA source
+      main.tsx                ← React entry point
+      components/             ← App, Header, Sidebar, NoteTree, TagView, TrashView,
+                                EditorWrap, ViewTab, CodeTab, MetaTab, TrashPreview,
+                                HistoryDialog, ImageEditor, Modal, ConfirmDialog,
+                                LoginScreen, StatusBar, Toast
+      hooks/                  ← useAuth, useAutoSave, useChangeBus, useConfig, useConfirm,
+                                useCookmode, useEditTime, useHotkeys, useIsMobile,
+                                useNoteHistory, useNotes, useResizer, useTrash
+      state/AppContext.tsx    ← AppState + reducer + context
+      codemirror/             ← setup.ts, spellcheck.ts, paste-handler.ts,
+                                tool-menu.ts, markdown-commands.ts, highlight-themes.ts,
+                                wikilink-autocomplete.ts, tools/{index,range,reflow,
+                                renumber,reverse,sort}.ts
+      extensions/             ← one plugin module + docs per markdown extension
+      system-notes/           ← registry.ts, builtin.ts, content/*.md (help pages)
+      db.ts  notes.ts  trash.ts  api.ts  sync.ts  auth.ts  config.ts
+      local-store.ts  change-bus.ts  change-handler.ts  history.ts
+      frontmatter.ts  autotag.ts  edit-time.ts  cookmode.ts  pwa.ts
+      markdown.ts  markdown-view.ts  fence-hydrate.ts  render-fm.ts
+      themes.ts  styles.ts  utils.ts  template.ts
+    css/                      ← layout.css, theme-{dark,light,magenta,paired-12}.css,
+                                hljs.css, cm.css, katex.css, spreadsheet.css, fonts/
     tsconfig.json
-    pnpm-lock.yaml
-    pnpm-workspace.yaml
-  spa/                    ← build output + static assets
-    index.html
-    app.js                  ← built bundle (from src/ts/)
-    manifest.json
-    sw.js
-    css/app.css
-    icons/
-      icon-192.svg
-      icon-512.svg
-  tests/                  ← test suites (not deployed)
-    spa/                    ← Vitest frontend tests
-    php/                    ← PHPUnit backend tests
-    integration/            ← shell-script integration tests
-  Makefile
+  spa/                        ← PWA static assets (publicDir)
+    manifest.json  icons/icon-192.svg  icons/icon-512.svg
+  index.html                  ← per-instance SPA shell (Vite entry)
+  vite.config.ts  vitest.workspace.js
+  tests/
+    spa/                      ← Vitest tests (unit *.test.js + React component *.test.tsx)
+    php/                      ← PHPUnit tests (incl. storage contract suite)
+    integration/              ← shell-script integration tests
+  deployment/                 ← Terraform + cloud-init for VM deployment
+    main.tf  providers.tf  outputs.tf  variables.tf  persists.tf  tf
+    cloud-init.yaml  files/{favicon.ico,index.html}
+  demo/                       ← demo instance (own api config + data + spa copy)
+  dist/                       ← Vite build output (generated)
+  Makefile  package.json  pnpm-lock.yaml  pnpm-workspace.yaml  composer.json
 ```
 
 ---
@@ -96,34 +115,54 @@ A collaborative, offline-capable, plaintext notes web application called **Leaf*
 
 | Tool | Version | Purpose |
 |---|---|---|
-| TypeScript | ^5.7.0 | Type checking (`tsc --noEmit`) |
-| esbuild | ^0.25.0 | Bundling TypeScript to single JS file |
+| Vite | ^8 | Dev server + production bundling of the SPA |
+| @vitejs/plugin-react | ^6 | JSX transform, React fast refresh |
+| TypeScript | ^5.7 | Type checking (`tsc --noEmit`, never emits) |
 | pnpm | — | Package manager (workspace-aware) |
+| vitest | ^3.1 | Frontend tests (jsdom) |
+| vite-plugin-pwa | ^1.3 | Service worker generation (Workbox) |
+| composer / PHPUnit | — | PHP dependencies and backend tests |
+| phpDocumentor / TypeDoc | — | API documentation |
 
-### 3.2 Build Targets (`Makefile`)
+### 3.2 Makefile Targets
 
-| Target | Command | Description |
-|---|---|---|
-| `build-spa` | `esbuild ts/app.ts --bundle --outfile=../spa/app.js` | Bundle TypeScript sources into a single `spa/app.js` |
-| `typecheck` | `tsc --noEmit` | Type-check without emitting output |
-| `build` | alias for `build-spa` | Build everything |
-| `test` | runs test-js + test-phpunit + test-integration | Full test suite |
-| `test-js` | `cd tests/spa && pnpm test` | Vitest frontend tests |
-| `test-phpunit` | `tests/vendor/bin/phpunit -c tests/php/phpunit.xml` | PHP backend tests |
-| `test-integration` | `bash tests/integration/run.sh` | Full-stack integration tests |
-| `serve` | `php -S localhost:9000` | Development web server |
+| Target | Description |
+|---|---|
+| `test` | All tests: `test-js` + `test-phpunit` + `test-integration` |
+| `test-js` | `pnpm test` (vitest run in `tests/spa`) |
+| `test-phpunit` | PHP syntax check on all `src/php`, `composer install`, PHPUnit |
+| `test-integration` | `bash tests/integration/run.sh` (real PHP dev server) |
+| `typecheck` | `pnpm run typecheck` (`tsc --noEmit`) |
+| `build-spa` | `typecheck` + `pnpm run build` (Vite build + postbuild step) |
+| `build` | Alias for `build-spa` + config samples |
+| `serve` / `serve-remote` | Dev server (Vite proxy → local PHP) / proxied to a remote API |
+| `config-php` / `config-samples` | Generate config.php from samples (fresh JWT secret) / rebuild samples |
+| `rotate-jwt` | Rotate `JWT_SECRET` in a config.php |
+| `demo-instance` | Assemble the demo instance from `dist/` |
+| `docs` / `docs-php` / `docs-spa` | phpDocumentor + TypeDoc |
+| `deployment.tar.gz` | Package `src/php` + `dist` for deployment |
+| `deploy` / `backup` | SSH deploy to remote server / pull a backup |
 
-### 3.3 Build Output
+### 3.3 Vite Build Details
 
-The SPA build produces `spa/app.js` — a single self-contained ES module bundle containing all application code plus Dexie. No external dependencies at runtime.
+- `base: './'` for production (deployable to any directory); dev mode serves from `LEAF_BASE` (default `/spa/`) so install-path logic resolves the API identically in dev and prod
+- `__APP_VERSION__` is defined as `git describe --always --dirty=-M` at build time
+- Stable entry filenames: `assets/leaf.js` and `assets/leaf.css` (chunks are hashed) so per-instance `index.html` copies never need updating when the shared dist is rebuilt
+- Custom plugins: a **duplicate system-note ID checker** (scans all `.ts/.tsx` for `registerSystemNote()` calls, fails the build on duplicates), and an **md-as-text loader** (imports `.md` files as strings, substitutes `<DEVELOPMENT>` with the git version)
+- `VitePWA` (Workbox): `registerType: 'autoUpdate'`, precaches `js/css/html/svg/woff2/ttf/wasm/json`, `NetworkOnly` runtime caching for `/api/.../auth|spa-config` and all other `/api/` calls; `manifest: false` (a hand-written `spa/manifest.json` is served)
+- `rollup-plugin-visualizer` writes `dist/stats.html` on build
+
+### 3.4 Build Output
+
+`dist/` contains `index.html`, `assets/leaf.js`, `assets/leaf.css`, hashed lazy chunks (one per dynamically imported extension/renderer), the PWA manifest/icons, and the generated service worker (`sw.js`).
 
 ---
 
 ## 4. Data Model
 
-### 4.1 Note File Format
+### 4.1 Note File Format (Server)
 
-Each note is stored as `notes/{id}.json`. Soft-deleted notes are renamed to `notes/{id}.deleted.json` (tombstones, never purged).
+Each live note is stored as `notes/{id}.json`; soft-deleted notes become `notes/{id}.deleted.json` (tombstones, purged after a TTL).
 
 ```json
 {
@@ -145,10 +184,10 @@ Each note is stored as `notes/{id}.json`. Soft-deleted notes are renamed to `not
 ```
 
 **Rules:**
-- `content` is fully opaque to the server — never read, parsed, or inspected at any point
-- `current` points to the active version key
-- `created_at` is set once on CREATE and never updated
-- `versions` is always kept sorted by key via `ksort()` — lexicographic order equals chronological order
+- `content` is fully opaque to the server — never read, parsed, or inspected (except by `GitStorage`, which by design exposes markdown and therefore does **not** support E2EE)
+- `current` points to the active version key; `created_at` is set once on CREATE and never updated
+- `versions` is always kept sorted by key — lexicographic order equals chronological order
+- A `client_id` + `exclusive` marker tracks the last writer so a different client's first save starts a new version (see `api-protocol.md`)
 
 ### 4.2 Version Key Format
 
@@ -157,21 +196,17 @@ Each note is stored as `notes/{id}.json`. Soft-deleted notes are renamed to `not
 e.g. 2025-05-21:1:alice
 ```
 
-- **Lexicographic sort = chronological order** — enables `ksort()` for free ordering
+- **Lexicographic sort = chronological order**
 - **Counter** resets per `(date, author)` pair, starts at 1
 - **Author** is the authenticated username at time of save
 
 ### 4.3 Versioning Logic (Overwrite vs New Version)
 
-On every save, `storage_resolve_version()` decides:
+On every save the backend decides:
+- **Overwrite** the existing slot if: same author AND same UTC day as the current version
+- **New version** in all other cases — the next counter for `(today, author)` is computed by scanning existing keys
 
-- **Overwrite** existing slot if: `current_version.author === incoming_author` AND `current_version.date === today (UTC)`
-- **New version** in all other cases — compute next counter for `(today, author)` by scanning existing keys
-
-On overwrite: `saved_at` updates, `prev` pointer is preserved unchanged.
-On new version: `prev` points to the previous `current`.
-
-This means: Alice writing multiple times in the same UTC day overwrites her last slot. Alice writing the next day creates a new slot. Bob writing after Alice always creates a new slot regardless of date.
+On overwrite `saved_at` updates and the `prev` pointer is preserved. On a new version `prev` points to the previous `current`. Alice writing several times in one UTC day overwrites her last slot; a different author, a different day, or a different client (`exclusive` flag) starts a new slot.
 
 ### 4.4 Changelog Format (`changelog.jsonl`)
 
@@ -184,11 +219,43 @@ One JSON object per line, append-only:
 {"rev":4,"file":"shopping","type":"RENAME","ts":1716410000,"version":null,"prev_version":null,"renamed_to":"groceries"}
 ```
 
-**Fields:** `rev` (monotonic integer), `file` (note id), `type` (CREATE/UPDATE/DELETE/RENAME), `ts` (unix timestamp), `version` (version key written, null for CREATE/DELETE/RENAME), `prev_version` (previous version key, null for first CREATE), `renamed_to` (new note id, present only for RENAME).
+**Fields:** `rev` (monotonic integer), `file`, `type` (CREATE/UPDATE/DELETE/RENAME), `ts` (unix seconds), `version`, `prev_version`, `renamed_to`. `rev` is found by reading the last non-empty line backwards in 256-byte chunks — the full file is never loaded.
 
-`rev` is determined by reading the last non-empty line backwards in 256-byte chunks — no full file load needed.
+### 4.5 Client-Side Store (Dexie / IndexedDB)
 
-### 4.5 Note Content and Frontmatter
+Database name: `notes-app` (root install) or `notes-app-{namespace}` (named install — see §6.5).
+
+**Schema (version 1):**
+
+```js
+db.version(1).stores({
+  notes: 'id, updated_at, deleted',
+  queue: '++seq, status',
+});
+```
+
+**`notes` table (`NoteRecord`):**
+
+```ts
+{
+  id:         string,   // note identifier
+  content:    string,   // full raw text including frontmatter — opaque
+  created_at: number,   // unix seconds, set once on CREATE
+  updated_at: number,   // unix seconds, updated on every save
+  deleted:    0 | 1,    // soft delete flag
+  current:    string,   // version key — server-assigned or "local" for unsynced
+  updated_by: string,   // author of last write
+  created_by: string,   // author who created the note
+}
+```
+
+All timestamps are **unix seconds** (change012 consolidated units; the server wire protocol always used seconds).
+
+**`queue` table (`QueueRecord`):** `seq` (auto-increment), `type` ('CREATE'|'UPDATE'|'DELETE'|'RENAME'), `id`, `content` (null for DELETE/RENAME), `status` ('pending'|'sent'), `renamed_to?`, `version` (version the local edit was based on).
+
+**Helpers:** `ensureDbOpen()` (Firefox resilience), `dbListNotes()`, `dbGetNote()`, `dbGetNoteAny()`, `dbSaveNote()`, `dbDeleteNote()`, `dbCreateNote()`, `dbRenameNote()`, `dbApplyServerChange()` (never touches the queue), `queueChange()` (collapses pending entries per id), `queueGetPending()`, `queueMarkSent()`, `queuePruneSent()`, `dbRewriteQueueEntries()`, `dbPurgeDeletedNotes()` (client TTL purge at boot).
+
+### 4.6 Note Content and Frontmatter
 
 Content is a free-form string that by convention begins with YAML-lite frontmatter:
 
@@ -205,816 +272,340 @@ custom_key: some value
 Note body text here...
 ```
 
-The server stores and returns this as a completely opaque string. The client parses frontmatter for display and metadata editing. Frontmatter parsing and serialization is handled by the `frontmatter.ts` module.
-
-**Reserved frontmatter keys** (handled by dedicated fields, not custom):
+**Reserved frontmatter keys:**
 
 | Key | Usage |
 |---|---|
-| `title` | Human-readable title — editable |
-| `summary` | Short description — editable |
+| `title` | Human-readable title — editable (CodeTab title field) |
+| `summary` | Short description — editable (MetaTab) |
 | `user-tags` | Array stored as `[tag1, tag2]` — editable |
-| `created_by` | Username that created the note — read-only, set on create |
-| `updated_by` | Username that last saved — read-only, updated on save |
-| `auto-tags` | Reserved for future automatic tagging |
+| `auto-tags` | Set by auto-tagging from `_tagcloud` rules (change028) |
+| `created_by` / `updated_by` | Read-only, stamped on create / save |
+| `template` | When `true`, the note body is processed by the Eta templating engine before markdown rendering (change030) |
+| `edit-time` | Accumulated edit seconds, merged by `useEditTime`/`mergeEditTime` on save |
 
-All other keys are treated as custom key/value pairs and displayed in the Meta tab.
+All other keys are treated as custom key/value pairs and shown in the Meta tab.
 
-### 4.6 Folder Structure (Colon-Separated Naming)
+### 4.7 Folder Structure (Colon-Separated Naming)
 
-Folders are a naming convention only — no actual subdirectories are created on
-disk. The `:` (colon) separator in note names (e.g. `work:meetings:standup`)
-is used to simulate a folder hierarchy. The client tree view reconstructs
-the hierarchy by splitting note IDs on `:`.
-
-When creating notes from user input, slashes (`/`) are mapped to colons by `safeName()`.
+Folders are a naming convention only — no subdirectories on disk. The `:` separator in note ids (e.g. `work:meetings:standup`) simulates a hierarchy; the tree view splits ids on `:`. Slashes (`/`) in user input are mapped to colons by `safeName()`.
 
 ---
 
 ## 5. Backend PHP
 
-### 5.1 `config.php`
+All request-handling logic lives in `src/php/`. An instance's `api/` directory contains only `index.php` (single entry point) and `config.php`.
 
-Defines all constants. Must be the first `require_once` in every other PHP file.
+### 5.1 `config.php` (per instance)
 
-| Constant | Default | Description |
+Defines constants and selects backends. Must be the first `require_once` in `index.php`.
+
+| Setting | Default | Description |
 |---|---|---|
-| `DATA_ROOT` | `dirname(__DIR__).'/data/'` | Root directory for all runtime data |
-| `NOTES_DIR` | `DATA_ROOT . 'notes/'` | Note JSON files directory |
-| `CHANGELOG_FILE` | `DATA_ROOT . 'changelog.jsonl'` | Append-only changelog |
-| `HTPASSWD_FILE` | `DATA_ROOT . 'users.htpasswd'` | bcrypt user store |
-| `REFRESH_TOKENS_FILE` | `DATA_ROOT . 'refresh_tokens.json'` | Active refresh tokens |
-| `CORS_ALLOW_POLICY` | `'*'` | `Access-Control-Allow-Origin` value — tighten in production |
-| `JWT_SECRET` | (must be changed) | HS256 signing key — generate with `php -r "echo bin2hex(random_bytes(32));"` |
-| `JWT_EXPIRY` | `15 * 60` | Access token lifetime in seconds |
-| `REFRESH_EXPIRY` | `30 * 24 * 3600` | Refresh token lifetime in seconds |
+| `LEAF_PHP_DIR` | `dirname(__DIR__).'/src/php/'` | Shared code location |
+| `DATA_ROOT` | `dirname(dirname(__DIR__)).'/leaf-data/'` | Runtime data root (users, tokens, notes, changelog, audit) |
+| `CORS_ALLOW_POLICY` | `'*'` | `Access-Control-Allow-Origin` — tighten in production |
+| `JWT_SECRET` | (must be changed) | HS256 signing key (`bin/rotate-jwt` to rotate) |
+| `JWT_EXPIRY` | `15 * 60` | Access token lifetime (seconds) |
+| `REFRESH_EXPIRY` | `30 * 24 * 3600` | Refresh token lifetime (seconds) |
+| `DELETED_NOTE_TTL_DAYS` | `30` | Tombstone age before permanent purge (server `cron` subcommand) |
+| `STAGE_FLUSH_HOURS` | `12` (Git backend) | Hours before uncommitted `.meta` is force-flushed |
+| `AUDIT_RETENTION_DAYS` / `AUDIT_LOG_IPS` | `90` / `true` | Monthly audit files retention; whether IPs are recorded |
+| `HTPASSWD_FILE` / `REFRESH_TOKENS_FILE` | under `DATA_ROOT` | bcrypt user store / active refresh tokens |
+| `COOKIE_PATH` | derived from `SCRIPT_NAME` | Scopes the refresh cookie per instance on shared domains |
+| `$spa_config` | see below | SPA configuration served by `/spa-config`, cached by the client |
 
-### 5.2 `storage.php`
+**Storage backend selection** (swap one block to switch):
 
-All file I/O is isolated here. No other PHP file reads or writes files directly (except `php://input`). Each function has a MySQL equivalent documented in a comment for future migration.
+```php
+require_once LEAF_PHP_DIR . 'storage/FlatFileStorage.php';
+storage_set(fn() => new FlatFileStorage(DATA_ROOT, DELETED_NOTE_TTL_DAYS));
+// or:
+require_once LEAF_PHP_DIR . 'storage/GitStorage.php';
+storage_set(fn() => new GitStorage(DATA_ROOT, DELETED_NOTE_TTL_DAYS, STAGE_FLUSH_HOURS));
+```
 
-**Public functions:**
+**Audit backend selection** follows the same pattern with `audit_set()`.
 
-| Function | Description |
+**`$spa_config`** (exposed to the SPA via `/spa-config`, cached in localStorage):
+
+```php
+$spa_config = [
+    'markdown' => [
+        'html'    => false,
+        'plugins' => [
+            'inline-extras', 'wikilinks',
+            ['highlight', ['common','hcl']],      // plugin + options tuple
+            'emoji', 'abbr', ['allowed-tags', ['br/']],
+            'deflist', 'footnote', 'mermaid', 'mathjax',
+            'spreadsheet', 'multimdtable', 'svgbob', 'tasklists', 'toc',
+        ],
+    ],
+    'deleted_notes_ttl_days' => 7,
+    'timestamp_format'      => null,   // null = client default; or PHP date() tokens
+    'e2ee' => null,                    // true = required, false = unsupported, null = optional
+    'autosave' => ['enabled' => true, 'delay_ms' => 2000],
+    'auth'     => ['enabled' => true],
+];
+```
+
+### 5.2 `index.php` + `router.php` — Single Entry Point and Routing
+
+`api/index.php` defines `INDEX_PHP_DIR`, requires `config.php`, then `src/php/router.php`. Both URL styles work:
+
+```
+Clean:    api/auth?action=login           (Apache mod_dir + AcceptPathInfo)
+Explicit: api/index.php/auth?action=login (any server)
+```
+
+Routing uses `PATH_INFO` (with a `REQUEST_URI` fallback). Routes:
+
+| Route | Handler | Purpose |
+|---|---|---|
+| `auth` | `auth.php` | login / refresh / logout |
+| `sync` | `sync.php` | push/pull sync endpoint |
+| `trash` | `trash.php` | list / preview / restore / purge deleted notes |
+| `history` | `history.php` | per-note version history |
+| `spa-config` | `spa-config.php` | serves `$spa_config` |
+| (anything else) | — | 404 JSON |
+
+`cors.php` emits CORS headers; `auth_guard.php` provides `require_auth(): string` (Bearer token → username or 401 JSON). OPTIONS preflights bypass auth. Full endpoint shapes are specified in `api-protocol.md`.
+
+### 5.3 CLI Subcommands
+
+`php api/index.php <subcommand>` (CLI SAPI only). Each subcommand is an `*_impl.php` file in `src/php/`, listed by `php api/index.php` with no arguments:
+
+| Subcommand | File | Purpose |
+|---|---|---|
+| `adduser` | `adduser_impl.php` | Add / delete / list / check users (bcrypt cost 12, min password 8 chars) |
+| `rotatejwt` | `rotatejwt_impl.php` | Rotate the JWT secret in a config file |
+| `instance` | `instance_impl.php` | Inspect a Leaf SPA instance (`--json`, `--data`) or clone it to a new instance (`--clone DEST`) |
+| `notes` | `notes_impl.php` | Note-level inspection utilities |
+| `cron` | `cron_impl.php` | Periodic maintenance (runs every 15–30 min, safe concurrently): purge expired tombstones, prune old audit files, Git staging flush |
+| `spacfg` | `spacfg_impl.php` | Print `$spa_config` as pretty JSON |
+
+### 5.4 Storage Layer
+
+`storage.php` exposes `storage_set(StorageInterface|callable)` and `storage(): StorageInterface`. Consumers (`sync.php`, `trash.php`, `history.php`) call methods on the interface — never filesystem functions. The factory is lazy so read-only CLI commands (e.g. `instance --data`) do not create directories.
+
+**`StorageInterface` groups:**
+
+- **Note reads:** `noteDeleted()`, `getNote()`, `getNoteFull()` (flat sync-protocol shape), `listNotes()`
+- **Tombstones:** `listDeletedNotes()`, `getTombstone()`, `reviveNote()`, `hardDeleteNote()`
+- **Logged writes:** `putNoteLogged()` (CREATE/UPDATE + changelog append, returns `[version_key, dirty]`), `deleteNoteLogged()`, `renameNoteLogged()`
+- **Sync helpers:** `markVersionSeen()` (clears the exclusive flag)
+- **Version history:** `getVersionList()`, `getVersionContent()`
+- **Changelog:** `changelogAppend()`, `changelogNextRev()`, `changelogSince()`, `changelogCurrentRev()`, `changelogEarliestRev()`
+- **Housekeeping:** `housekeeping(entry)` (backend-specific, called by the `cron` subcommand)
+- **Capabilities:** `e2eeSupport()`
+
+**Backends:**
+
+| Backend | Notes |
 |---|---|
-| `storage_get_note(id)` | Read live note. Returns null if missing or soft-deleted |
-| `storage_put_note(id, data)` | Atomic write via temp file + rename |
-| `storage_delete_note(id)` | Soft delete: rename `.json` → `.deleted.json` |
-| `storage_note_exists(id)` | True if live (not deleted) file exists |
-| `storage_list_notes()` | All live notes, metadata only, sorted by id |
-| `storage_resolve_version(note, author)` | Returns `[version_key, is_overwrite]` |
-| `storage_apply_write(id, content, author)` | Single write path — applies versioning, returns version key |
-| `storage_rename_note(old_id, new_id)` | Rename a note file. Both files must be on same filesystem. Fails if `new_id` already exists |
-| `changelog_append(entry)` | flock-protected append |
-| `next_rev()` | Max rev + 1, reads changelog backwards |
-| `changelog_since(rev)` | All entries where rev > given value |
-| `changelog_current_rev()` | Highest rev, or 0 if empty |
-| `note_is_deleted(id)` | True if `.deleted.json` tombstone exists |
+| `FlatFileStorage` | Default. JSON note files + JSONL changelog. Content opaque → E2EE-capable. |
+| `GitStorage` | Notes are markdown files in a git repository (server-visible, human-readable diffs, `.meta` staging with `STAGE_FLUSH_HOURS` force-flush). Content readable → `e2eeSupport() === false`. |
 
-**Target MySQL schema** (documented in comments):
+### 5.5 Audit Layer
 
-```sql
-CREATE TABLE notes (
-  id         VARCHAR(200) PRIMARY KEY,
-  current    VARCHAR(100),
-  created_at INT NOT NULL,
-  deleted    TINYINT NOT NULL DEFAULT 0
-);
+`audit.php` + `audit/AuditInterface.php` + `audit/FlatFileAudit.php` — same accessor pattern as storage. `FlatFileAudit` writes monthly audit files under `DATA_ROOT`, records IPs unless `AUDIT_LOG_IPS=false`, and prunes files older than `AUDIT_RETENTION_DAYS` during the periodic `cron` run.
 
-CREATE TABLE versions (
-  note_id     VARCHAR(200) NOT NULL,
-  version_key VARCHAR(100) NOT NULL,
-  saved_at    INT NOT NULL,
-  content     LONGTEXT NOT NULL,
-  prev        VARCHAR(100),
-  PRIMARY KEY (note_id, version_key),
-  FOREIGN KEY (note_id) REFERENCES notes(id)
-);
+### 5.6 Endpoints
 
-CREATE TABLE changelog (
-  rev          INT AUTO_INCREMENT PRIMARY KEY,
-  file         VARCHAR(200) NOT NULL,
-  type         ENUM('CREATE','UPDATE','DELETE') NOT NULL,
-  ts           INT NOT NULL,
-  version      VARCHAR(100),
-  prev_version VARCHAR(100),
-  INDEX (rev)
-);
-```
+- **`auth.php`** — `?action=login|refresh|logout` as in §9. Login sleeps 100–300 ms on failure (timing defence); refresh **rotates** the token (delete old, create new, update cookie); expired tokens pruned on every write.
+- **`sync.php`** — the three-branch handler: apply incoming changes → read `changelog_since(syncedRevision)` → deduplicate per note → return Dexie-shaped changes. Includes stale-revision detection and `exclusive`/client-id version handling (change011/change026; wire format in `api-protocol.md`).
+- **`trash.php`** — `action=list|preview|restore|purge|empty` over tombstones.
+- **`history.php`** — per-note version list + version content.
+- **`spa-config.php`** — returns `$spa_config`.
 
-### 5.3 `api.php`
+### 5.7 Support Modules
 
-Thin routing layer. All endpoints require authentication via `require_auth()`. CORS headers include `Authorization`. OPTIONS preflight bypasses auth and always returns 204.
-
-**Endpoints:**
-
-| Method | Action | Request | Response |
-|---|---|---|---|
-| GET | `list` | — | `[{id, created_at, updated_at, current}]` |
-| GET | `load&file=ID` | — | `{content: string}` |
-| POST | `save` | `{file, content}` | `{ok: true}` |
-| POST | `new` | `{file}` | `{ok: true, file: string}` |
-| POST | `delete` | `{file}` | `{ok: true}` |
-
-**`list`:** Returns server-known fields only — no title, path, or
-tags (those are in opaque content). Returns `updated_at` derived
-from `versions[current].saved_at`.
-
-**`save`:** Calls `storage_apply_write()` then appends a changelog
-entry. On 404 if note is deleted. `$author` comes from `require_auth()`.
-
-**`new`:** Creates the skeleton JSON structure with
-`current: null, versions: {}`. Returns 409 if a tombstone exists for
-that name.
-
-**`delete`:** Idempotent — already deleted returns `{ok: true}`.
-Calls `storage_delete_note()` then appends DELETE to changelog.
-
-**Filename sanitization:** `safe_name()` strips everything except
-`[a-zA-Z0-9_\-\.]` and applies `basename()`. Max length enforced
-client-side (80 chars).
-
-### 5.4 `sync.php`
-
-Implements the server side of the custom poll sync protocol. Requires auth. OPTIONS preflight bypasses auth.
-
-**Single POST endpoint.** Request body:
-
-```json
-{
-  "baseRevision":   12,
-  "syncedRevision": 15,
-  "changes": [
-    {"type": 1, "key": "note-id", "obj": {"id": "note-id", "content": "..."}},
-    {"type": 3, "key": "old-note", "obj": null}
-  ],
-  "partial": false
-}
-```
-
-Response:
-
-```json
-{
-  "changes":         [...],
-  "currentRevision": 18,
-  "partial":         false
-}
-```
-
-**Change types:** 1=CREATE, 2=UPDATE, 3=DELETE, 4=RENAME.
-
-For RENAME, the `obj` field contains `{"renamed_to": "new-id"}` instead of `{"content": "..."}`.
-
-**Algorithm:**
-1. Apply each incoming change:
-   - Types 1/2 (CREATE/UPDATE): `storage_apply_write()`
-   - Type 3 (DELETE): `storage_delete_note()`
-   - Type 4 (RENAME): `storage_rename_note()`. If the target name is a tombstone (`.deleted.json`), the tombstone is removed first so the rename succeeds.
-2. Read `changelog_since(syncedRevision)`
-3. Deduplicate by note id — send only the latest state per note (not every intermediate change)
-4. Convert each changelog entry to a Dexie change object
-5. Return `{changes, currentRevision, partial: false}`
-
-**Conflict strategy:** Last-write-wins. Server always accepts incoming changes. Competing writes produce separate version entries linked by `prev` — the chain is preserved for future 3-way merge UI. Content is never inspected.
-
-### 5.5 `jwt.php`
-
-HS256 JWT implementation using only PHP core functions (`hash_hmac`, `base64_encode`). No external library.
-
-- `jwt_encode(payload, expiry)` — signs with `JWT_SECRET`, auto-sets `iat` and `exp`
-- `jwt_decode(token)` — verifies signature with `hash_equals()` (constant-time), checks expiry, returns payload or false
-
-### 5.6 `users.php`
-
-Single exported function: `validate_user(string $username, string $password): string|false`
-
-- Reads `HTPASSWD_FILE` line by line
-- Skips comment lines (`#`)
-- Only accepts bcrypt hashes (`$2y$` or `$2a$` prefix) — rejects MD5/SHA1 entries
-- Uses `password_verify()` for verification
-- Returns the username string on success, `false` on any failure
-
-**Swappable:** Replacing the body of `validate_user()` is the only change needed to switch to database, LDAP, or OAuth.
-
-### 5.7 `auth.php`
-
-Three endpoints, all POST:
-
-**`?action=login`** — body: `{username, password}`
-- Calls `validate_user()`
-- On failure: sleeps `100–300ms` (random, constant-time defence), returns 401
-- On success: issues JWT access token, generates cryptographically random refresh token (32 bytes hex), stores it in `refresh_tokens.json` with expiry, sets httpOnly+SameSite=Strict cookie, returns `{ok, token, username, expires}`
-
-**`?action=refresh`** — cookie sent automatically by browser
-- Reads refresh token from cookie
-- Looks up in `refresh_tokens.json`
-- On invalid/expired: clears cookie, returns 401
-- On valid: **rotates** token (delete old, create new), updates cookie, returns new JWT
-- Expired tokens are pruned from the file on every write
-
-**`?action=logout`**
-- Deletes refresh token from `refresh_tokens.json`
-- Clears cookie
-- Returns `{ok: true}`
-
-**Refresh token storage** (`refresh_tokens.json`):
-```json
-{
-  "tok_abc123": {"user": "alice", "expires": 1748000000},
-  "tok_def456": {"user": "bob",   "expires": 1748000001}
-}
-```
-
-Written atomically via temp file + rename. Expired entries pruned on every write.
-
-### 5.8 `auth_guard.php`
-
-Single function: `require_auth(): string`
-
-- Reads `Authorization: Bearer <token>` header
-- Calls `jwt_decode()`
-- Returns `$payload['sub']` (username) or exits with HTTP 401 + JSON error
-
-Must be included **after** CORS headers and OPTIONS handling so preflight requests are not rejected.
-
-### 5.9 `adduser.php`
-
-CLI-only tool (`php_sapi_name() !== 'cli'` check, exits 403 via HTTP).
-
-Commands:
-- `add <username> <password>` — hashes with `PASSWORD_BCRYPT` cost 12, adds or overwrites entry
-- `delete <username>` — removes entry
-- `list` — prints all usernames
-- `check <username> <password>` — calls `validate_user()`, exits 0/1
-
-Usernames must not contain `:` (htpasswd delimiter), `/`, or `\`. Minimum password length: 8 characters.
+| File | Responsibility |
+|---|---|
+| `jwt.php` | HS256 JWT encode/decode using only PHP core (`hash_hmac`, `hash_equals`) |
+| `users.php` | `validate_user()` — bcrypt-only htpasswd validation (swappable for DB/LDAP/OAuth) |
+| `auth_guard.php` | `require_auth()` — Bearer header → JWT → username |
+| `cors.php` | CORS headers incl. `Authorization` |
+| `http-helpers.php` | Shared JSON response/error helpers |
 
 ---
 
-## 6. Frontend TypeScript
+## 6. Frontend React SPA
 
-All JS/TS files are compiled from TypeScript sources in `src/ts/`. A single bundle (`spa/app.js`) is produced by esbuild. Dexie 3.x is imported as an ES module and bundled. No Dexie global or CDN script tag is needed.
+### 6.1 Entry and Boot
 
-### 6.1 `db.ts` — Dexie Schema and IndexedDB Helpers
+`src/ts/main.tsx` mounts `<App/>` (in `StrictMode`) into `<div id="app">`, imports `styles.ts` (all CSS) and `system-notes/builtin.ts` (registers built-in help pages) as side effects.
 
-**Schema (version 1):**
+`index.html` provides per-instance configuration before any JS runs:
 
-```js
-db.version(1).stores({
-  notes: 'id, updated_at, deleted',
-  queue: '++seq, status',
-});
+```html
+<script>
+  window.LEAF_CONFIG = {
+    apiBase: '/api/',            // absolute or relative; defaults to install-path + '../api/'
+    // namespace: 'my-instance', // optional localStorage/IndexedDB isolation
+  };
+</script>
 ```
 
-**`notes` table records (`NoteRecord`):**
+An inline theme-init script sets `<html data-theme>` (from `leaf:theme` or `prefers-color-scheme`) and the `theme-color` meta before CSS loads, preventing FOUC.
+
+**Boot sequence** (`App.tsx` → `AppContent`):
+1. `fetchSpaConfig()` — GET `/spa-config`, cache in localStorage (offline startup uses the cache)
+2. `loadPlugins(cfg.markdown.plugins)` — lazy-imports markdown-it + the configured extensions
+3. `refreshList()` — render whatever is in IndexedDB immediately
+4. `restoreSession()` — silent refresh via cookie; `'auth-failed'` + online → show login; `'network-error'` → stay offline
+5. `initPwa()` — service worker registration (§8)
+
+### 6.2 State Management
+
+**`state/AppContext.tsx`** — one Context + `useReducer`. `StateContext` holds the full `AppState`; `DispatchContext` holds the stable dispatch function (dispatch-only consumers never re-render). Data mutations still call the data layer directly; the reducer updates React state after the DB call completes; the `change-bus` subscription keeps state in sync across tabs and remote sync.
+
+**`AppState` shape:**
+
 ```ts
 {
-  id:         string,   // note identifier
-  content:    string,   // full raw text including frontmatter — opaque
-  created_at: number,   // ms timestamp, set once on CREATE
-  updated_at: number,   // ms timestamp, updated on every save
-  deleted:    0 | 1,    // soft delete flag
-  current:    string,   // version key — server-assigned or "local" for unsynced
+  notes: NoteMeta[];                       // sidebar list
+  activeNoteId: string | null;
+  activeNoteContent: string | null;
+  activeNoteData: Omit<NoteData,'id'|'content'> | null;
+  activeTab: 'view' | 'code' | 'meta';
+  isDirty: boolean;  isSystemNote: boolean;
+  auth: { username: string | null; showLogin: boolean };
+  trash: TrashEntry[];
+  trashPreview: { id; content; source: 'local'|'server'; meta } | null;
+  sidebarMode: 'notes' | 'trash' | 'tags';
+  searchQuery: string;
+  modal: { open; mode: 'create'|'rename'; noteId?; searchValue? };
+  status: string;  isOffline: boolean;  syncStatus: string;
+  toasts: Toast[];
+  confirmDialog: { open; title; message; confirmLabel; variant: 'danger'|'default' };
 }
 ```
 
-**`queue` table records (`QueueRecord`):**
-```ts
-{
-  seq:        number,                   // auto-increment, determines push order
-  type:       string,                   // 'CREATE' | 'UPDATE' | 'DELETE' | 'RENAME'
-  id:         string,                   // note id
-  content:    string | null,            // note content at time of change (null for DELETE/RENAME)
-  renamed_to: string | undefined,       // target note id for RENAME
-  status:     string,                   // 'pending' | 'sent'
-  version:    string,                   // version the local edit was based on
-}
-```
+**`change-bus.ts`** — pub/sub event bus. Events: `saved`, `created`, `deleted`, `renamed`, `restored`, `server-sync`, … Modules subscribe to enqueue sync operations and update UI state; `change-handler.ts` centralizes the event → data-layer wiring.
 
-Both `NoteRecord` and `QueueRecord` are exported as TypeScript interfaces.
+### 6.3 Components
 
-**Exported helpers:**
-
-| Function | Description |
+| Component | Responsibility |
 |---|---|
-| `ensureDbOpen()` | Re-open IndexedDB connection if closed (Firefox resilience) |
-| `dbListNotes()` | All non-deleted notes sorted by id, metadata only (id, created_at, updated_at, current) |
-| `dbGetNote(id)` | Full record or null if missing/deleted |
-| `dbSaveNote(id, content)` | Create or update, preserves `created_at` and `current` |
-| `dbDeleteNote(id)` | Sets `deleted=1` |
-| `dbCreateNote(id)` | Creates empty record if not already existing |
-| `dbRenameNote(oldId, newId)` | Renames a note record in IndexedDB, preserving `created_at`. Also rewrites pending queue entries for old id. |
-| `dbApplyServerChange(type, id, content, version?, prevVersion?)` | Apply incoming server change — does NOT touch queue. Handles CREATE, UPDATE, DELETE, and RENAME. |
-| `queueChange(type, id, content, version, extra?)` | Add to queue; collapses existing pending UPDATE/CREATE/RENAME for same id. Uses a readwrite transaction for concurrency safety. `extra.renamed_to` sets the target for RENAME. |
-| `queueGetPending()` | All pending entries sorted by seq |
-| `queueMarkSent(seq)` | Mark one entry sent |
-| `queuePruneSent()` | Delete all sent entries |
-| `dbPurgeDeletedNotes()` | Permanently remove soft-deleted records older than 7 days. Called at app boot to keep cache lean. |
+| `App.tsx` | Root: boots config/session, wires hooks (`useChangeBus`, `useNoteHistory`, `useHotkeys`, `useAutoSave`, `useEditTime`, `useResizer`), renders shell |
+| `Header.tsx` | Brand + sidebar toggle, note title/current file, Save button + dirty dot, tab shortcuts, theme picker, app menu (new/rename/delete/trash, update app, reset DB), sign-in/logout, cookmode toggle |
+| `Sidebar.tsx` | Search (debounced 250 ms; Enter triggers **full-text search**), mode switcher (Notes/Trash/Tags), new-note button, note count footer; renders `NoteTree`, `TrashView`, or `TagView` |
+| `NoteTree.tsx` | Collapsible note tree built with `@headless-tree/react`; natural sort, branches before leaves, auto-expand to the open note, context menu (rename/delete) |
+| `TagView.tsx` | Tag sidebar mode — groups notes by merged tags (user + auto), untagged group, searchable |
+| `TrashView.tsx` / `TrashPreview.tsx` | Deleted notes list with count badge, search, preview (local or server content), restore / purge / empty |
+| `EditorWrap.tsx` | Empty state, trash preview, and the tab bar (`@radix-ui/react-tabs`: View / Code / Meta) |
+| `ViewTab.tsx` | Rendered markdown (markdown-view) — live preview, fences hydrated lazily |
+| `CodeTab.tsx` | CodeMirror editor + **title input** (writes frontmatter); body edits merge with existing frontmatter |
+| `MetaTab.tsx` | Structured metadata (title, summary, tags, custom fields) + system info (version, timestamps, authors) + body stats |
+| `HistoryDialog.tsx` | Version history modal (list + preview + restore) |
+| `ImageEditor.tsx` | Paste/insert image modal: canvas preview, width/height controls, returns a data URL |
+| `Modal.tsx` | New/rename note modal (path-prefix + search pre-fill) |
+| `ConfirmDialog.tsx` | Danger confirmations (delete, purge) |
+| `LoginScreen.tsx` | Login form — dismissible (offline use), Escape closes |
+| `StatusBar.tsx` | Status message, app version (`__APP_VERSION__` git describe), offline badge, sync indicator |
+| `Toast.tsx` | Self-removing toast stack |
 
-### 6.2 `auth.ts` — Token Management
+### 6.4 Hooks
 
-**Token storage:** Module-level variables only (`_token`, `_username`, `_expires`). Never `localStorage` or cookies. Cleared on tab close; restored silently via refresh cookie on next visit.
-
-**Exported functions:**
-
-| Function | Description |
+| Hook | Purpose |
 |---|---|
-| `getToken()` | Current JWT string or null |
-| `getUsername()` | Logged-in username or null |
-| `isLoggedIn()` | True if token exists and not expired |
-| `login(username, password)` | POST to `auth.php?action=login`, stores token |
-| `logout()` | POST to `auth.php?action=logout`, clears token, fires `onAuthFailure` |
-| `refreshToken()` | Silent refresh via cookie. Deduplicates concurrent calls via shared promise |
-| `authFetch(url, options)` | Drop-in for `fetch()` — attaches `Authorization: Bearer`, retries once on 401 after refresh |
-| `tryRestoreSession()` | Called at boot — attempts `refreshToken()`, returns `'ok' \| 'auth-failed' \| 'network-error'` |
-| `onAuthFailure(fn)` | Subscribe to auth failure (token expired, logout). Returns unsubscribe fn |
+| `useNotes` | `listNotes`, `loadNote`, `saveNote`, `createNote`, `deleteNote`, `renameNote`, `setContent`, `fullTextSearch` |
+| `useTrash` | `refreshTrashList`, `preview`, `restoreItem`, `purgeItem`, `emptyAll` |
+| `useAuth` | `login`, `logout`, `restoreSession`, `showLogin`, `isAuthEnabled` |
+| `useAutoSave` | Debounced auto-save (config `delay_ms`), skips system notes, merges edit-time on save |
+| `useEditTime` | Edit-time tracking (`noteEditActivity`, `mergeEditTime`) |
+| `useChangeBus` | Subscribes App state to change-bus events (cross-tab + remote sync) |
+| `useNoteHistory` | Version history fetching for HistoryDialog |
+| `useHotkeys` | Global keyboard shortcuts (Ctrl+S save, Ctrl+E view/code, Ctrl+M meta, etc. — change021) |
+| `useResizer` | Sidebar drag-resize (width persisted in localStorage, 120–500 px — change019) |
+| `useCookmode` | Screen wake-lock toggle (change025) |
+| `useConfirm` / `useConfirmDialog` | Confirm dialog state + handlers |
+| `useIsMobile` | Media-query mobile detection |
+| `useConfig` | SPA config access |
 
-### 6.3 `sync.ts` — Offline Queue and Poll Loop
+### 6.5 Data Layer Modules
 
-**Config:**
-- `SYNC_URL = '../api/sync.php'`
-- `POLL_INTERVAL = 30_000` ms
-- `RETRY_DELAY = 10_000` ms
-- `REVISION_KEY = 'notes_sync_revision'` (localStorage key, integer)
-
-**State machine:** `OFFLINE ↔ IDLE → SYNCING → IDLE` (or `→ ERROR → IDLE` after retry delay)
-
-**Wire format to `sync.php`:** Same as described in §5.4. All requests go through `authFetch()`.
-
-**Change type mapping:** `{CREATE: 1, UPDATE: 2, DELETE: 3, RENAME: 4}`
-
-**`push()`:**
-1. Read pending queue entries
-2. Convert to `{type: 1|2|3|4, key, obj}` format:
-   - CREATE/UPDATE → `{id, content, version: entry.version}`
-   - RENAME → `{renamed_to: entry.renamed_to, version: entry.version}`
-   - DELETE → `null`
-3. POST to `sync.php` with `baseRevision = syncedRevision = getRevision()`
-4. On success: mark entries sent, apply any server changes returned in same response
-
-**`pull()`:**
-1. POST to `sync.php` with empty `changes: []`
-2. Apply returned server changes via `dbApplyServerChange()`
-3. Update stored revision
-
-**`tick()`:** `push()` then `pull()` then `queuePruneSent()`. Guards against concurrent execution via `running` boolean. On `AUTH_FAILURE` error: sets status to OFFLINE, stops without retry.
-
-**Poll loop:** `schedulePoll()` uses `setTimeout` (not `setInterval`). Reschedules after each tick completes to avoid overlap.
-
-**Exported functions:**
-
-| Function | Description |
+| Module | Responsibility |
 |---|---|
-| `syncStart()` | Wire online/offline events, fire immediate tick, start poll loop |
-| `syncNow()` | Immediate tick + reschedule (called after save/create/delete) |
-| `stopSync()` | Clear poll timer (called on logout) |
-| `clearRevision()` | Remove stored revision from localStorage (before DB reset) |
-| `onSyncStatus(fn)` | Subscribe to status changes. Returns unsubscribe fn |
-| `getSyncStatus()` | Current status string |
-| `onRemoteChange(fn)` | Subscribe to incoming server changes. Returns unsubscribe fn |
+| `db.ts` | Dexie schema + all IndexedDB helpers (§4.5) |
+| `notes.ts` | Data access layer over `db.ts` — `NoteMeta`/`NoteData` types, frontmatter stamping (`created_by`/`updated_by`), full-text search helper |
+| `trash.ts` | Tombstone data layer + trash API calls |
+| `api.ts` | Typed HTTP client — `syncRequest`, auth calls, trash/history/spa-config endpoints; builds URLs from the API base |
+| `sync.ts` | Offline queue + poll loop (§10) — enqueues via change-bus events (`saved`→UPDATE, `created`→CREATE, …) |
+| `auth.ts` | Token management (memory only), `authFetch` with 401→refresh→retry, `onAuthFailure` subscriptions |
+| `config.ts` | `SpaConfig` types, `fetchSpaConfig`/`getSpaConfig`, `getAutosaveConfig`, `isAuthEnabled`, API URL derivation |
+| `local-store.ts` | The only module that touches localStorage. Keys: `leaf:last-note:{ns}`, `{ns}:spa-config`, `notes_sync_revision:{ns}` (per-install) and `leaf:theme`, `leaf:sidebar-width`, `leaf:client-id` (shared). `{ns}` is the install-path slug or `window.LEAF_CONFIG.namespace`; the client-id is a random 31-bit int used for the sync `exclusive` flag |
+| `history.ts` | Version history types + API |
+| `frontmatter.ts` | YAML-lite parse/update, stats, sanitizers (reserved keys: `title`, `summary`, `user-tags`, `auto-tags`, `created_by`, `updated_by`) |
+| `autotag.ts` | Auto-tagging: `_tagcloud` note defines word→tag rules; tags merged into note frontmatter (change028) |
+| `edit-time.ts` | Edit-seconds tracking state |
+| `cookmode.ts` | Screen Wake Lock API wrapper |
+| `change-handler.ts` | Central change-bus → data-layer application logic |
+| `utils.ts` | `nowSec()`, `formatTimestamp()`, `relativeTime()`, list utilities |
 
-### 6.4 `notes.ts` — Data Access Layer
+### 6.6 Editor (CodeMirror 6)
 
-All reads/writes go to IndexedDB. Server is never called directly. Function signatures intentionally match a server-fetch API so callers need no changes if the implementation changes.
+- `codemirror/setup.ts` — `createEditor()`: CM6 with markdown language, search, autocomplete (incl. **wikilink autocomplete** — `wikilink-autocomplete.ts`), multiple highlight languages (js, ts, css, html, json, xml, python, php, java, cpp, + legacy modes), spellcheck integration, theme-aware syntax highlighting (`highlight-themes.ts`, swapped via `__leafSetCMTheme`)
+- `codemirror/spellcheck.ts` — per-language spellcheck with control to change language
+- `codemirror/paste-handler.ts` — HTML→markdown via lazy turndown; image pastes open the ImageEditor (change024)
+- `codemirror/tool-menu.ts` + `codemirror/tools/*` — selection tools: sort, reverse, renumber, reflow, range ops
+- `codemirror/markdown-commands.ts` — markdown formatting commands (bold/italic/links/lists…) from the tool menu
+- Editing surface is the **Code tab**; the markdown source of truth lives in `activeNoteContent`; `CodeTab` merges the edited body with the existing frontmatter, and the title input writes the `title` frontmatter key
+- Auto-save replaces the manual workflow (change018); a dirty dot + explicit Ctrl+S remain; no `beforeunload` guard is needed since saves are debounced and offline-safe
 
-**`NoteData` interface** (returned by `loadNote()`):
-```ts
-interface NoteData {
-  id: string;                              // note id (filename)
-  content: string;                         // full raw content (frontmatter + body)
-  created_at: number;                      // from IndexedDB record
-  updated_at: number;                      // from IndexedDB record
-  current: string;                         // from IndexedDB record (version key)
-  meta: Record<string, string | string[]>; // parsed frontmatter
-}
-```
+### 6.7 Markdown Pipeline and System Notes
 
-**Operations:**
+- `markdown.ts` — lazy-initialised markdown-it (`html` from config, `linkify`, `typographer`), plugin registry mapping config names to lazy imports, `registerFenceRenderer()`, `loadPlugins()`. External links get `target="_blank" rel="noopener noreferrer"`
+- `fence-hydrate.ts` — two-pass hydration (change016): fence renderers emit `data-lang`/`data-source` placeholders; hydrators are imported only when a matching block exists
+- `extensions/` — one module per plugin, each registering a system-note help page (`*-docs.md`): `abbr`, `allowed-tags`, `deflist`, `emoji`, `footnote`, `highlight`, `inline-extras`, `mathjax`, `mermaid`, `multimd-table`, `spreadsheet`, `svgbob`, `task-lists`, `toc`, `wikilinks`
+- `markdown-view.ts` / `render-fm.ts` — render pipeline glue for the View tab (frontmatter + template expansion via Eta (`template.ts`) + markdown)
+- `system-notes/registry.ts` + `builtin.ts` — read-only built-in pages (`@help`, `@help:about`, `@help:copyright`, `@help:shortcuts`, `@help:markdown`, `@help:codemirror`, `@help:autotag` + per-plugin pages); duplicates fail the build. System notes are read-only in the UI and participate in search (change027)
 
-| Function | IndexedDB op | Queue op | Notes |
-|---|---|---|---|
-| `listNotes()` | `dbListNotes()` | none | Returns `NoteMeta[]` (id, timestamps, current) |
-| `loadNote(id)` | `dbGetNote(id)` | none | Returns `NoteData` — merges DB fields + parsed frontmatter |
-| `saveNote(id, content)` | `dbSaveNote()` | `queueChange('UPDATE', ...)` | Auto-sets `updated_by` in frontmatter |
-| `createNote(id)` | `dbCreateNote()` | `queueChange('CREATE', ...)` | Auto-sets `created_by` and `updated_by` in frontmatter |
-| `deleteNote(id)` | `dbDeleteNote()` | `queueChange('DELETE', ...)` | |
-| `renameNote(oldId, newId)` | `dbRenameNote()` | `queueChange('RENAME', ...)` | `renamed_to` in extra opts |
+### 6.8 Theming
 
-### 6.5 `store.ts` — Reactive State
-
-Simple event emitter pattern — no framework. `on(event, fn)` returns an unsubscribe function.
-
-**State shape:**
-```js
-{
-  notes:    [],      // [{id, created_at, updated_at, current}] from server/IndexedDB
-  filtered: [],      // after search filter (matches note id only)
-  current:  null,    // currently open note id
-  content:  '',      // full raw textarea content (includes frontmatter)
-  dirty:    false,   // unsaved changes flag
-  query:    '',      // search string
-  online:   bool,    // from navigator.onLine / sync status
-}
-```
-
-**`NoteMeta` interface** (exported):
-```ts
-interface NoteMeta {
-  id: string;
-  created_at: number;
-  updated_at: number;
-  current: string;
-}
-```
-
-**Events emitted:** `notes-changed`, `count-changed`, `note-opened`, `dirty-changed`, `note-closed`, `online-changed`
-
-**Search:** Matches against note `id` (filename) only — not title, tags, or content.
-
-**Dirty-state guard:** `updateContent()` only marks dirty if a note is actually open (`state.current !== null`). This prevents browser form restoration from falsely enabling the Save button after page load.
-
-### 6.6 `ui.ts` — DOM Layer
-
-All DOM manipulation isolated here. No business logic. No imports from `api.js` or `store.js`. Callbacks injected via `bindEvents()`. Coordinates the new panel-based editor (raw-panel and meta-panel).
-
-**Sidebar delegation:** `renderFileList()` delegates to a `currentView: SidebarView` (default: `TreeView`). This enables swapping in alternative sidebar modes in the future.
-
-**Exported functions:**
-
-| Function | Description |
-|---|---|
-| `initPanels(onDirty)` | One-time setup: initialise raw/meta panels, bind panel events, wire tab buttons. `onDirty` callback marks store dirty from meta panel changes. |
-| `renderFileList(notes, currentId)` | Render sidebar list using current `SidebarView` |
-| `setActiveFile(id)` | Toggle `.active` class on file items |
-| `updateNoteCount(total, shown)` | Update footer count (delegates to current view) |
-| `showEditor(noteData)` | Show editor with tab bar, populate raw textarea and meta system fields from `NoteData`. Activates Raw tab by default. |
-| `hideEditor()` | Hide tab bar and panels, show empty state, reset meta state |
-| `flushAndGetContent()` | If on Meta tab with pending changes, flush them to the textarea, then return textarea value. Use for saving. |
-| `getRawContent()` | Plain read of textarea value with no side-effects. Use for diagnostics or keystroke listeners (never for saving). |
-| `setDirty(val)` | Toggle dirty dot, disable/enable save button |
-| `setStatus(msg, ttl)` | Status bar message with optional auto-clear |
-| `setOffline(offline)` | Toggle offline badge |
-| `setSyncStatus(text)` | Update sync status indicator (cleared when 'ONLINE') |
-| `setSidebarLoading(loading)` | Show/hide first-visit sync spinner |
-| `toast(msg, isErr)` | Append a self-removing toast (3.5s) |
-| `openModal()` | Show new-note modal, focus input; pre-fills with search text + current note path prefix |
-| `openRenameModal(id)` | Open modal in rename mode with note id pre-filled |
-| `closeModal()` | Hide modal |
-| `setModalError(msg)` / `setModalHint(msg)` | Modal feedback |
-| `getModalValue()` | Trimmed modal input value |
-| `toggleSidebar()` | Toggle sidebar collapsed/visible |
-| `clearSearch()` | Clear search input and dispatch input event |
-| `showLoginScreen()` | Show login, hide app shell, clear fields |
-| `showAppShell(username)` | Hide login, show app shell, set username display |
-| `hideLoginScreen()` | Dismiss login overlay, show app shell |
-| `showOfflineFirstVisit()` | Show offline-unauthenticated prompt in sidebar |
-| `setLoginError(msg)` | Login form error message |
-| `setLoginLoading(loading)` | Login button loading state |
-| `bindEvents(callbacks)` | Wire all DOM events once |
-
-**`bindEvents` callbacks:** `onOpen(id)`, `onDelete(id)`, `onRename(id)`, `onRenameConfirm(oldId)`, `onSearch(q)`, `onSave()`, `onNew()`, `onCreate()`, `onCancelModal()`, `onLogin(username, password)`, `onLogout()`, `onUpdateSW()`, `onResetDB()`, `onSignIn()`, `onDismissLogin()`
-
-**Sidebar event delegation:** Single click listener on `#file-list`. Delegates to `currentView.handleClick(e, handlers)`. In tree view mode, this handles tree toggle arrows, "more" (⋯) context menu buttons, and note-item clicks.
-
-**Note editor input:** Textarea input fires a `CustomEvent('note-changed', {bubbles: true})` — `app.ts` listens for this and calls `store.updateContent(ui.getRawContent())`.
-
-**Tab switching (internal):**
-- **Raw → Meta:** Re-parse frontmatter from textarea, compute body stats, render meta panel.
-- **Meta → Raw:** If pending meta changes, flush them to textarea via `updateFrontmatter()`. Activate raw tab.
-- **Meta dirty flag:** When meta fields change, the global store dirty state is also updated so the Save button is enabled.
-
-### 6.7 `app.ts` — Entry Point
-
-**Import order:**
-1. `notes.ts`, `store.ts`, `ui.ts`
-2. `db.ts` (for `db.notes.count()` on first visit check, `dbPurgeDeletedNotes()`)
-3. `sync.ts` (`syncStart`, `syncNow`, `stopSync`, `clearRevision`, `onSyncStatus`, `onRemoteChange`)
-4. `auth.ts` (`login`, `logout`, `getUsername`, `tryRestoreSession`, `onAuthFailure`)
-
-**Boot sequence:**
-1. `ui.setOffline(!navigator.onLine)`
-2. `showApp(false)` — show app shell first, always (no gate)
-3. `tryRestoreSession()` — silent refresh via cookie
-   - `'ok'` → upgrade UI, start sync
-   - `'auth-failed'` → show login screen
-   - `'network-error'` → stay in offline mode, app already visible
-
-**`showApp(hasSession)` sequence:**
-1. `ui.showAppShell(username)`
-2. `dbPurgeDeletedNotes()` (fire-and-forget)
-3. `db.notes.count()` — if 0 and online and has session: `ui.setSidebarLoading(true)` (first visit indicator)
-4. `refreshList()` — render what's in IndexedDB immediately
-5. If has session: `syncStart()` — begin poll loop
-
-**Auth handling:**
-- `showLogin()` → `stopSync()`, `ui.showLoginScreen()`
-- `handleLogout()` → `logout()`, `onAuthFailure` fires → `showLogin()`
-- `handleDismissLogin()` → hide login screen, stay in offline mode
-- `handleSignIn()` → show login screen
-
-**`saveFile()`:** Calls `ui.flushAndGetContent()` (flushes meta-pending changes if on Meta tab), saves via `notes.saveNote()`, calls `syncNow()`.
-
-**`note-changed` listener:** Uses `ui.getRawContent()` for plain read (no side-effects) — must NOT call `flushAndGetContent()` on every keystroke.
-
-**`initPanels()`:** Called during startup, passes callback `() => store.updateContent(ui.getRawContent())` so meta-panel dirty state marks the store dirty.
-
-**Other operations:** `refreshList()`, `openFile()`, `deleteFile()`, `handleRenameClick()`, `handleRenameConfirm()`, `createFile()`, `handleSearch()`, `handleUpdateApp()`, `handleResetDB()`.
-
-**Keyboard shortcuts:** `Ctrl/Cmd+S` → save. `Escape` → close modal or dismiss login.
-
-**Unload guard:** `beforeunload` warns if `dirty` and editor is visible.
-
-**PWA shortcut:** `?action=new` in URL → `ui.openModal()` on load.
-
-### 6.8 `frontmatter.ts` — Frontmatter Parsing & Serialization
-
-Pure data module with no DOM dependencies. Contains all frontmatter parsing, serialization, and the pending-meta state machine.
-
-**Types exported:**
-
-| Type | Description |
-|---|---|
-| `FrontmatterResult` | `{meta: Record<string, string \| string[]>, body: string}` |
-| `PendingMeta` | `{title: string, summary: string, tags: string[], custom: Record<string, string>}` — form state |
-| `ContentStats` | `{chars: number, words: number, lines: number}` — body-only statistics |
-
-**Functions exported:**
-
-| Function | Description |
-|---|---|
-| `parseFrontmatter(raw)` | Parse YAML-lite frontmatter between `---` delimiters. Handles inline arrays (`[one, two]`). Returns `{meta: {}, body: raw}` if no frontmatter present. |
-| `updateFrontmatter(content, updates)` | Merge fields into frontmatter. `updates` keys with value `undefined` are deleted. `string[]` values serialize as `[a, b]`. Creates frontmatter block if none exists. |
-| `initPendingMeta(fm)` | Build initial `PendingMeta` from parsed frontmatter, extracting reserved keys into dedicated fields and remaining into `custom`. |
-| `pendingMetaToUpdates(pm)` | Convert `PendingMeta` into an update map for `updateFrontmatter()`. Empty strings produce `undefined` (delete). |
-| `pendingMetaEqual(a, b)` | Deep comparison for dirty checking. |
-| `computeStats(body)` | Compute chars/words/lines from body portion (frontmatter stripped). |
-| `sanitizeKey(key)` | Validate a frontmatter key name. Returns key if valid, empty string otherwise. |
-| `sanitizeTags(tags)` | Deduplicate and natural-sort an array of tags. |
-| `sanitizeCustom(custom)` | Remove entries with invalid keys from a custom-fields record. |
-
-**Reserved keys** (handled by dedicated fields, excluded from custom): `title`, `summary`, `user-tags`, `auto-tags`, `created_by`, `updated_by`.
-
-### 6.9 `raw-panel.ts` — Raw Tab Panel
-
-Owns all textarea DOM and dispatches `note-changed` on programmatic writes.
-
-**Exported functions:**
-
-| Function | Description |
-|---|---|
-| `initRawPanel()` | One-time setup: cache textarea DOM ref |
-| `showRawPanel(content)` | Populate textarea and clear any stale inline `display` style |
-| `hideRawPanel()` | Hide the raw panel (resets nothing — value preserved for tab switching) |
-| `getRawContent()` | Plain read of textarea value, no side-effects |
-| `setRawContent(content)` | Programmatic write + dispatch `note-changed` custom event (keeps store in sync) |
-| `focusRawPanel()` | Focus the textarea |
-| `bindRawEvents(handlers)` | Wire textarea `input` event to `handlers.onInput()` |
-
-**Important:** Setting `textarea.value = ...` in JS does NOT trigger the `input` event. All code paths that write to the textarea must use `setRawContent()` to keep the store in sync. The initial load (`showRawPanel()`) does not dispatch `note-changed` — the note just opened, not dirty.
-
-### 6.10 `meta-panel.ts` — Meta Tab Panel
-
-Owns all meta-tab DOM: form fields (title, summary, tags), custom key/value rows, system info, and body-content statistics.
-
-**Exported functions:**
-
-| Function | Description |
-|---|---|
-| `initMetaPanel()` | One-time setup: cache all meta panel DOM refs |
-| `renderMetaPanel(pm, stats)` | Populate title/summary/tags fields, render custom rows, display content stats |
-| `getMetaFormValues()` | Read current form values from DOM → `PendingMeta` |
-| `resetMetaPanel()` | Clear all fields (called when editor is hidden) |
-| `populateSystemFields(noteData)` | Populate version, created/updated timestamps, created_by, updated_by from `NoteData` |
-| `renderCustomRows(custom)` | Render custom field key/value rows |
-| `addCustomRow()` | Add an empty custom field row |
-| `bindMetaEvents(handlers)` | Wire input events on all editable fields, add-custom button, and remove-custom buttons |
-
-**System info fields:** Version (`current`), Created (timestamp), Updated (timestamp), Created by, Updated by — all read-only.
-
-**Stats line:** Shows `{chars} chars · {words} words · {lines} lines` (body only, frontmatter excluded).
-
-### 6.11 `tree.ts` — Tree View Sidebar
-
-Implements the `SidebarView` interface. Builds a collapsible tree from flat `NoteMeta[]` using `:` as the path separator.
-
-**Module-level state:**
-- `expandedPaths` — Set of branch paths currently expanded
-- `savedExpanded` — Snapshot saved when a search is active, restored when search is cleared
-- `contextMenuTarget` — Path of the note whose context menu is open
-
-**Tree building:** Notes are sorted using natural sort (numeric segments compared as numbers, string segments compared lexicographically). At each level, branches (nodes with children) sort before leaves.
-
-**Auto-expand:** When a note is currently open, all ancestor branches along its path are auto-expanded.
-
-**Search mode:** When a search is active, the tree collapses to a flat list of matching notes. The previous expanded state is saved and restored when the search is cleared.
-
-**Context menu:** Right-click/⋯ button on a note shows rename and delete options in a floating context menu. One outside-click listener dismisses it.
-
-**Exported:** `TreeView` object implementing the `SidebarView` interface with `render()`, `handleClick()`, `updateNoteCount()`, and `destroy()`.
-
-### 6.12 `view.ts` — Interfaces & Event Handler Types
-
-Pure type module — no runtime code. Separated to avoid circular imports between `ui.ts` and `tree.ts`.
-
-**Exported interfaces:**
-
-| Interface | Description |
-|---|---|
-| `UIEventHandlers` | All callbacks passed to `ui.bindEvents()` (onOpen, onDelete, onRename, onRenameConfirm, onSearch, onSave, onNew, onCreate, onCancelModal, onLogin, onLogout, onUpdateSW, onResetDB, onSignIn, onDismissLogin) |
-| `RawEventHandlers` | `onInput` callback for raw-panel events |
-| `MetaEventHandlers` | `onFieldChange`, `onAddCustomField`, `onRemoveCustomField(key)` for meta-panel events |
-| `SidebarView` | Contract for sidebar implementations: `render()`, `handleClick()`, `updateNoteCount()`, `destroy()` |
+Four themes switched by `<html data-theme>`: **dark** (default), **light**, **magenta**, **paired-12**. `styles.ts` imports `theme-*.css`; `themes.ts` exposes `setTheme()`/`getTheme()` and syncs the `theme-color` meta + CodeMirror highlight theme. Theme choice persists in `leaf:theme`; a small inline script in `index.html` applies it before first paint.
 
 ---
 
-## 7. Frontend HTML and CSS
+## 7. HTML and CSS
 
-### 7.1 `index.html` Structure
+### 7.1 `index.html`
 
-```
-<body>
-  #login-screen          ← shown by default (display:flex), dismissible with × button
-    #login-card
-      #login-close        ← dismiss button (×)
-      #login-brand
-      #login-heading
-      #login-form
-        #login-username
-        #login-password
-        #login-error
-        #login-btn
+The Vite entry shell (per-instance customisable): branding meta tags (description, apple title, `<title>`), manifest + icon links, `window.LEAF_CONFIG`, the theme-init script, `<div id="app">` (React mount), a shared `#context-menu` element, and `<script type="module" src="/src/ts/main.tsx">`. All CSS is bundled by Vite — no `<link>` tags.
 
-  #app                   ← hidden by default (display:none)
-    #header
-      #header-brand        ← includes #btn-toggle-sidebar, #btn-menu (app menu), dropdown
-        #btn-toggle-sidebar
-        #btn-menu
-        #app-menu (.dropdown-menu)
-          #menu-update       ← "Update App"
-          #menu-reset-db     ← "Reset Database"
-      #header-center (#current-file, #dirty-dot)
-      #header-actions (#username-display, #btn-signin, #btn-save, #btn-logout)
+### 7.2 CSS Files
 
-    #main
-      #sidebar (collapsible via .sidebar-collapsed)
-        #sidebar-toolbar (#search-wrap>#search, #btn-new)
-        #file-list          ← tree view or flat list (delegated to SidebarView)
-        #sidebar-loading (.sidebar-spinner, span)
-        #sidebar-footer (#note-count)
+| File | Purpose |
+|---|---|
+| `layout.css` | Full app layout + components |
+| `theme-dark.css` / `theme-light.css` / `theme-magenta.css` / `theme-paired-12.css` | Theme token sets behind `[data-theme=…]` |
+| `hljs.css` / `katex.css` / `spreadsheet.css` / `cm.css` | Highlight.js themes, KaTeX, spreadsheet renderer, CodeMirror |
+| `fonts/` | Bundled KaTeX fonts |
 
-      #editor-wrap
-        #empty-state (.empty-icon, p, small>kbd)
+### 7.3 Design Tokens (per theme)
 
-        #editor-tabs         ← tab bar (hidden when no note open)
-          #tab-btn-raw         ← "Raw" tab button
-          #tab-btn-meta        ← "Meta" tab button
+| Token | Usage |
+|---|---|
+| `--sidebar-w` (220px) `--header-h` (56px) `--status-h` (30px) | Layout sizing (+30% from pre-theming design) |
+| `--bg` `--bg-2` `--bg-3` `--bg-hover` `--bg-active` | Surfaces |
+| `--border` `--border-mid` `--border-hi` `--border-lo` | Borders |
+| `--text-1` `--text-2` `--text-3` | Text hierarchy |
+| `--accent` `--accent-dim` `--accent-glow` | Accent (warm gold in dark theme) |
+| `--danger` `--danger-bg` | Errors / destructive actions |
+| `--cm-selection` `--cm-selection-focus` | CodeMirror selection (opaque — avoids active-line bleed) |
+| `--font-ui` (DM Sans) `--font-mono` (DM Mono) | Typography |
 
-        #tab-raw (.tab-panel) ← raw editing panel
-          #note-area (textarea)
-
-        #tab-meta (.tab-panel) ← structured metadata panel
-          #meta-panel
-            .meta-field>label+input#meta-title
-            .meta-field>label+textarea#meta-summary
-            .meta-field>label+input#meta-tags
-            #meta-custom-section
-              .meta-section-header + #btn-add-custom
-              #meta-custom-rows
-            #meta-stats-section
-              .meta-section-header
-              #meta-stats
-            #meta-system-section
-              .meta-section-header
-              table#meta-system-table
-                rows for: version, created, updated, created by, updated by
-
-    #statusbar
-      #status-msg
-      #offline-badge
-      #sync-status
-      ← char-count and line-count REMOVED (moved to meta panel body-only stats)
-
-  #modal-overlay
-    #modal
-      #modal-title
-      .modal-field>label+input#modal-input
-      #modal-hint
-      #modal-actions (#modal-cancel, #modal-create)
-
-  #toast-container
-
-  #item-context-menu (.item-context-menu)  ← shared context menu for rename/delete
-    button[data-action="rename"]
-    button[data-action="delete"]
-
-  <script src="app.js">   ← single built bundle (TypeScript compiled via esbuild)
-```
-
-**Notes:**
-- Login screen is `display:flex`, app shell is `display:none` — JS swaps them after auth
-- Login screen is dismissible — user can skip auth and work offline
-- Dexie is imported as an ES module inside the bundle — no CDN script tag needed
-- Tab bar and panels are shown/hidden by `showEditor()` / `hideEditor()` and `switchTab()`, never by CSS alone
-- Character and line counts have been removed from the status bar; body-only content stats appear in the Meta tab
-- The sidebar can be toggled collapsed via the `#btn-toggle-sidebar` button, which adds/removes `.sidebar-collapsed` on `#app`
-
-### 7.2 CSS Design Tokens
-
-**Palette (dark editorial):**
-
-| Token | Value | Usage |
-|---|---|---|
-| `--bg` | `#0a0a0a` | Main background |
-| `--bg-2` | `#111111` | Sidebar, header, status bar |
-| `--bg-3` | `#1c1c1c` | Inputs, button backgrounds |
-| `--bg-hover` | `#242424` | Hover states |
-| `--bg-active` | `#2e2e2e` | Active/pressed states |
-| `--border` | `#2a2a2a` | Subtle borders |
-| `--border-mid` | `#3a3a3a` | Standard borders |
-| `--border-hi` | `#505050` | Prominent borders, inputs |
-| `--text-1` | `#f0ece4` | Primary text |
-| `--text-2` | `#b8b0a4` | Secondary text |
-| `--text-3` | `#7a7269` | Muted text, placeholders |
-| `--accent` | `#d4c4a0` | Accent (warm gold) |
-| `--accent-dim` | `#9a8c74` | Dimmed accent |
-| `--accent-glow` | `rgba(212,196,160,.15)` | Focus glow |
-| `--danger` | `#e05050` | Error / delete |
-| `--danger-bg` | `rgba(224,80,80,.15)` | Error background |
-
-**Typography:**
-- UI font: `DM Sans` (Google Fonts), fallback `system-ui`
-- Monospace font: `DM Mono` (Google Fonts), fallback `Menlo`, `Monaco`
-- Editor (`#note-area`): DM Mono, 13.5px, weight 300, line-height 1.8
-- File list: DM Mono, 12.5px
-
-**Layout:**
-- `--sidebar-w: 220px`
-- `--header-h: 46px`
-- `--status-h: 26px`
-- `--radius: 6px`
-- `--radius-lg: 10px`
-
-**Responsive breakpoint:** `max-width: 600px` — sidebar stacks above editor, full width, max-height 40vh
-
-### 7.3 Notable CSS Behaviours
-
-- **Active note:** `background: var(--accent-glow)`, `border: 1px solid rgba(212,196,160,.22)`, `color: var(--accent)`
-- **Dirty dot:** 7px circle, `opacity:0` → `opacity:1` via `.visible` class, transition 0.15s
-- **Textarea max-width:** 800px, `align-self: center` — comfortable reading width. Textarea visibility is now controlled by its parent panel (`#tab-raw`), not by an inline `display` style.
-- **Caret:** `caret-color: var(--accent)`
-- **First-visit spinner:** `border-top-color: var(--accent)`, 20px, 0.7s linear infinite, hidden by default
-- **Tab bar:** `#editor-tabs` shown as `display:flex` when a note is open. Tab buttons use `.active` class for the current tab (gold border-bottom accent).
-- **Meta panel:** Form fields stack vertically with section headers. Custom field rows contain key/value inputs and a remove (×) button. System info rendered in a simple two-column table.
-- **Tree view:** Branch nodes have toggle arrows (▶/▼). Branch-only nodes (no note directly at that path) are visually distinct. Indentation increases 16px per level. Context menu appears on ⋯ button click, positioned at the button's location.
-- **Sidebar toggle:** `#app.sidebar-collapsed` hides the sidebar entirely via CSS.
-- **App menu dropdown:** Toggled by clicking the brand area; closes on outside click. Contains "Update App" and "Reset Database" actions.
+**Responsive breakpoint:** `max-width: 600px` — sidebar stacks above the editor, full width, max-height 40vh (change019's `!important` overrides keep the JS-set inline width from breaking the stacked layout).
 
 ---
 
 ## 8. PWA
 
-### 8.1 `manifest.json`
-
-```json
-{
-  "name": "Leaf",
-  "short_name": "Leaf",
-  "start_url": "./",
-  "display": "standalone",
-  "background_color": "#0a0a0a",
-  "theme_color": "#0a0a0a",
-  "shortcuts": [
-    {"name": "New Note", "url": "./?action=new"}
-  ]
-}
-```
-
-All URLs are relative (`./`) so the manifest works correctly from any subdirectory.
-
-### 8.2 `sw.js`
-
-**Base path derivation:**
-```js
-const BASE = self.location.pathname.replace(/\/sw\.js$/, '');
-```
-All shell paths are prefixed with `BASE` — never absolute `/` paths. This makes the service worker subdirectory-safe.
-
-**Cache name:** `leaf-v1` (increment on any shell change to force update)
-
-**Precache (install):** All shell files with `${BASE}/` prefix:
-```
-index.html, css/app.css, app.js, manifest.json, icons/icon-192.svg, icons/icon-512.svg
-```
-Dexie is bundled into `app.js` — no external CDN dependency to precache.
-
-**Fetch strategy:**
-- `api.php`, `sync.php`, `auth.php` → **network only**, never cached. Offline fallback returns `{error: 'Offline', changes: [], currentRevision: null}`
-- Everything else → **cache first**, update cache in background
-
-**Update notification:** The update listener is in `app.ts` (not `sw.js`). On `updatefound` + `statechange` → `ui.toast('Update available — refresh to apply.')`.
-
-**Background sync hook:** Reserved for future use. `self.addEventListener('sync', ...)` is stubbed but not wired to actual sync logic.
+- `spa/manifest.json` — per-instance customisable (`name`, `description`, `start_url: "./"`); SVG icons 192/512 (maskable); "New Note" shortcut (`./?action=new`)
+- Service worker generated by `vite-plugin-pwa` (Workbox, `autoUpdate`). Precache: all `js/css/html/svg/woff2/ttf/wasm/json` assets. Runtime caching: **network only** for `/api/.../auth|spa-config` and every other `/api/` path
+- `pwa.ts` — registration logic: reuse an existing controller without triggering an update fetch; skip registration when offline with no controller; `updatefound` listener notifies "update available"
+- All paths are relative-safe; the SW scope derives from the install directory
 
 ---
 
@@ -1023,53 +614,27 @@ Dexie is bundled into `app.js` — no external CDN dependency to precache.
 ### 9.1 First Visit / Login
 
 ```
-User enters credentials
-  → POST auth.php?action=login {username, password}
-  → Server: validate_user() → bcrypt verify
-  → Server: issue JWT (15min) + refresh token cookie (30 days, httpOnly+SameSite=Strict)
-  → Client: store JWT in memory, store username
-  → showApp()
+POST api/index.php/auth?action=login {username, password}
+  → validate_user() (bcrypt verify)
+  → issue JWT (15 min) + refresh token cookie (30 days, httpOnly+SameSite=Strict, COOKIE_PATH-scoped)
+  → client stores JWT in memory only (never localStorage)
 ```
 
 ### 9.2 Return Visit (Silent Restore)
 
-```
-boot()
-  → showApp(false)         ← show app shell regardless (no gate)
-  → tryRestoreSession()
-  → POST auth.php?action=refresh (cookie sent automatically)
-  → Server: validate refresh token, rotate token, issue new JWT
-  → Client: store new JWT
-  → Upgrade UI, start sync
-```
-
-If `tryRestoreSession()` returns `'auth-failed'`: show login screen (server reachable, session invalid).
-If `tryRestoreSession()` returns `'network-error'`: stay in offline mode (app already visible, user can work locally).
+Boot → `restoreSession()` → `POST auth?action=refresh` (cookie sent automatically) → server validates + **rotates** the refresh token → new JWT. `'auth-failed'` (online) → show login; `'network-error'` → stay offline; the app shell is always usable.
 
 ### 9.3 Token Expiry During Session
 
-```
-authFetch() makes request
-  → 401 received
-  → refreshToken() called (deduplicates concurrent calls)
-  → POST auth.php?action=refresh
-  → On success: retry original request with new token
-  → On failure: notifyAuthFailure() → showLogin()
-```
+`authFetch()` → 401 → `refreshToken()` (deduplicated concurrent calls) → retry original request once → on failure `onAuthFailure` → login screen.
 
 ### 9.4 Logout
 
-```
-handleLogout()
-  → logout() → POST auth.php?action=logout
-  → Server: delete refresh token, clear cookie
-  → Client: clearToken() → notifyAuthFailure() → showLogin()
-  → stopSync()
-```
+`POST auth?action=logout` → server deletes refresh token + clears cookie → client clears token, stops sync, shows login.
 
 ### 9.5 Offline / Dismiss Login
 
-The login screen has a dismiss (×) button and responds to the Escape key. Dismissing the login screen hides it and shows the app shell in offline mode — the user can work locally without authentication. A "Sign in" button in the header allows them to authenticate later.
+The login screen is dismissible (× button, Escape). Dismissing shows the app in offline mode — full local editing, sync resumes after signing in. When `auth.enabled=false` in spa_config the login UI is skipped entirely.
 
 ---
 
@@ -1077,100 +642,56 @@ The login screen has a dismiss (×) button and responds to the Escape key. Dismi
 
 ### 10.1 Client Queue Model
 
-Every mutating operation writes to IndexedDB first (offline-safe), then adds to the `queue` table:
+Mutations write to IndexedDB first (offline-safe), then enqueue:
 
-- `saveNote()` → `dbSaveNote()` + `queueChange('UPDATE', ...)`
-- `createNote()` → `dbCreateNote()` + `queueChange('CREATE', ...)`
-- `deleteNote()` → `dbDeleteNote()` + `queueChange('DELETE', ...)`
-- `renameNote(oldId, newId)` → `dbRenameNote()` + `queueChange('RENAME', ...)`
-
-Queue collapse: `queueChange()` for UPDATE/CREATE/RENAME deletes any existing pending entry for the same note before inserting, preventing redundant pushes of intermediate states.
+- save → `queueChange('UPDATE')`; create → `queueChange('CREATE')`; delete → `queueChange('DELETE')`; rename → `queueChange('RENAME', …, {renamed_to})`
+- Queueing is driven by **change-bus events** (`saved`, `created`, `deleted`, `renamed`); `queueChange()` collapses pending entries per note id
+- `server-sync` and `restored` events are excluded from re-queueing (no loops)
 
 ### 10.2 Sync Tick Sequence
 
 ```
 tick()
-  1. push() — send pending queue to sync.php
+  1. push() — send pending queue to /sync
   2. pull() — fetch changes since last revision
-  3. queuePruneSent() — clean up sent entries
+  3. queuePruneSent()
 ```
 
-### 10.3 First Visit Loading State
+- Poll interval 30 s (`setTimeout` rescheduling, never overlapping), retry delay 10 s
+- State machine: `OFFLINE ↔ IDLE → SYNCING → IDLE` (or `→ ERROR → IDLE`); on auth failure sync stops without retry
+- Revision watermark in localStorage (`notes_sync_revision:{ns}`); the request body carries `baseRevision`/`syncedRevision`, with `client_id` injected by `api.ts` (`syncRequest`) from the stored client ID
 
-On `showApp()`:
-1. `db.notes.count()` — if 0 AND online: show `#sidebar-loading` spinner
-2. Spinner hidden when sync status transitions to IDLE/ERROR/OFFLINE
-3. Spinner hidden immediately when `onRemoteChange` fires (notes arrived)
+### 10.3 Server Application
 
-### 10.4 Revision Tracking
+The server applies incoming changes (CREATE/UPDATE/DELETE/RENAME), reads `changelog_since(syncedRevision)`, deduplicates per note, and returns Dexie-shaped changes + `currentRevision`. Stale-revision detection (`changelog_earliest_rev`), tombstone metadata, and the `exclusive` flag / three-branch handler are specified in `api-protocol.md` and `php-backend.md`.
 
-- Stored in `localStorage` as `notes_sync_revision` (integer)
-- Set to `currentRevision` from every server response
-- Sent as both `baseRevision` and `syncedRevision` in every request
-- `null` on first sync (server interprets as "send everything")
+### 10.4 Pulled Change Application
 
-### 10.5 Pulled Change Application
-
-Server changes are applied via `dbApplyServerChange()`:
-- CREATE/UPDATE: Insert or update note with server-provided content, preserving `created_at` if existing
-- DELETE: Set `deleted=1` on existing record
-- RENAME: Copy record to new id, delete old id, rewrite any pending queue entries for old id
-- None of these operations touch the queue (server changes are not re-queued)
+`dbApplyServerChange()` applies CREATE/UPDATE/DELETE/RENAME without touching the queue; author and timestamp fields flow through (`updated_by`, `created_by`, unix seconds); the change-bus notifies the UI.
 
 ---
 
 ## 11. Testing
 
-The project has a multi-layered test strategy covering frontend, backend, and full-stack integration.
-
 ### 11.1 Frontend Tests (Vitest)
 
-**Framework:** Vitest 3.x with `jsdom` environment and `fake-indexeddb`.
+**Framework:** Vitest 3 + jsdom + React Testing Library; `fake-indexeddb` via `tests/spa/setup.js`; a local plugin loads `.md` imports as text; JSX handled by esbuild.
 
-**Setup:** `tests/spa/setup.js` installs `fake-indexeddb/auto` so Dexie works without a real browser. Between each test, IndexedDB tables are cleared (not deleted — the Dexie instance stays alive).
+**Unit tests (`*.test.js`):** `auth`, `db`, `notes`, `sync`, `utils`, `history`, `system-notes`, `codemirror-setup`, `spellcheck`, `paste-handler`, `markdown-commands`, `tools`, `image-editor`.
 
-**Test files:**
+**Component tests (`*.test.tsx`):** `App`, `AppContext`, `Header`, `Sidebar`, `NoteTree`, `TagView`, `TrashView`, `TrashPreview`, `EditorWrap`, `CodeTab`, `ViewTab`, `MetaTab`, `HistoryDialog`, `ImageEditor`, `Modal`, `ConfirmDialog`, `LoginScreen`, `StatusBar`, `Toast`, `useAutoSave`.
 
-| File | Module under test |
-|---|---|
-| `auth.test.js` | Token management, login/logout flows |
-| `db.test.js` | Dexie schema, IndexedDB CRUD, queue operations |
-| `notes.test.js` | Data access layer (notes.ts) |
-| `store.test.js` | Reactive state, event emitter |
-| `sync.test.js` | Sync protocol, push/pull, queue management |
-| `ui.test.js` | DOM manipulation, rendering, event binding, tab panels |
-| `utils.test.js` | Shared utility functions, frontmatter parsing/serialization |
-| `frontmatter.test.js` | Frontmatter parse, updateFrontmatter, initPendingMeta, computeStats, tag sanitization |
-
-**Run with:** `make test-js` or `cd tests/spa && pnpm test`
+**Run:** `make test-js` (or `pnpm test`).
 
 ### 11.2 PHP Backend Tests (PHPUnit)
 
-**Framework:** PHPUnit with a custom bootstrap.
+`tests/php/`: `JwtTest`, `UsersTest`, `SyncUtilTest`, `AuthGuardTest`, and the **storage contract suite** — `StorageContractTestBase` defines behaviour every backend must satisfy; `FlatFileContractTest` and `GitContractTest` run it against each backend; `GitStagingTest` covers Git staging/flush; `StorageTest` covers flat-file specifics. `bootstrap.php` provides the shared environment.
 
-**Test files:**
-
-| File | Module under test |
-|---|---|
-| `JwtTest.php` | JWT encode/decode, signature verification |
-| `StorageTest.php` | File I/O, note CRUD, changelog operations |
-| `SyncUtilTest.php` | Sync protocol helpers, change type mapping |
-| `UsersTest.php` | User validation, bcrypt verification |
-
-**Run with:** `make test-phpunit`
+**Run:** `make test-phpunit` (php -l syntax check first, then composer + PHPUnit).
 
 ### 11.3 Integration Tests (Shell)
 
-**Framework:** Bash scripts against a real PHP dev server.
-
-**Files:**
-- `tests/integration/test_auth.sh` — Login, refresh, logout flows
-- `tests/integration/test_sync.sh` — Note sync, conflict resolution
-- `tests/integration/run.sh` — Orchestrator that starts server, runs tests, cleans up
-
-**Run with:** `make test-integration` (uses port 8080 by default, override with `PORT=9000`)
-
-**Environment:** Integration tests use an isolated temp directory with their own config, users, and data.
+`tests/integration/run.sh` orchestrates: `test_auth.sh` (login/refresh/logout), `test_sync.sh` (sync + conflicts), `test_router.sh` (endpoint routing), `test_cli.sh` (CLI subcommands). Isolated temp dir with its own config, users, and data.
 
 ---
 
@@ -1179,55 +700,29 @@ The project has a multi-layered test strategy covering frontend, backend, and fu
 | Concern | Mechanism |
 |---|---|
 | Authentication | JWT HS256, 15-min access token |
-| Session persistence | httpOnly+Secure+SameSite=Strict refresh cookie |
+| Session persistence | httpOnly+SameSite=Strict refresh cookie, path-scoped per instance |
 | Token theft mitigation | Refresh tokens rotate on every use |
-| XSS token theft | Access token in JS memory only (not localStorage) |
-| CSRF | SameSite=Strict cookie + Bearer token (no cookie auth for API) |
-| Password storage | bcrypt cost 12 (PHP `PASSWORD_BCRYPT`) |
-| Timing attacks | `hash_equals()` for JWT sig, random sleep on failed login |
-| Content privacy | Server never reads note content — opaque blob throughout |
-| File path traversal | `safe_name()` strips all non-alphanumeric chars, applies `basename()` |
-| HTTP-only files | `users.htpasswd` and `refresh_tokens.json` should be outside web root in production |
-| OPTIONS preflight | Bypasses auth in both `api.php` and `sync.php` — must be ordered correctly |
+| XSS token theft | Access token in JS memory only |
+| CSRF | SameSite=Strict cookie + Bearer header (no cookie auth for API) |
+| Password storage | bcrypt cost 12 |
+| Timing attacks | `hash_equals()`, random sleep on failed login |
+| Content privacy | Server never reads note content (opaque); `e2eeSupport()` flag declares backend capability (false for GitStorage) |
+| File path traversal | `safe_name()` + `basename()` |
+| Audit | Monthly audit log with retention + optional IP recording |
+| Instance isolation | Per-instance `COOKIE_PATH`, localStorage/IndexedDB namespaces, distinct `DATA_ROOT` |
+| OPTIONS preflight | Bypasses auth — CORS ordering enforced |
 
 ---
 
-## 13. Editor Architecture (Tabbed Editor)
+## 13. Deployment (Terraform / VM)
 
-### 13.1 Overview
+`deployment/` provisions a cloud VM (OpenTofu/Terraform + cloud-init):
 
-The editor area uses a two-tab interface:
-
-- **Raw tab** — the standard textarea showing full note content including frontmatter
-- **Meta tab** — structured view/edit of metadata fields (title, summary, tags, custom fields) plus read-only system information
-
-### 13.2 Data Flow
-
-1. **Open note** → Raw tab shown by default, textarea filled with full content. Frontmatter is parsed and stored as initial `_pendingMeta` (a baseline; discarded and re-parsed on first switch to Meta tab).
-
-2. **Switch to Meta tab** → Re-parse frontmatter from current textarea value. Compute `ContentStats` from the body (chars/words/lines). Populate form fields, custom-field rows, and content-stats line from fresh parse.
-
-3. **Edit a meta field** → Update `_pendingMeta` object, set `_pendingMetaDirty = true`. Also update the global store dirty state so the Save button is enabled. Textarea is NOT modified yet.
-
-4. **Switch from Meta → Raw** → If `_pendingMetaDirty`, call `updateFrontmatter()` to merge `_pendingMeta` into the current textarea content, then write the result via `setRawContent()` (which dispatches `note-changed`). Reset `_pendingMetaDirty = false`.
-
-5. **Save** (any tab) → `flushAndGetContent()` flushes `_pendingMeta` if on Meta tab (same merge + write as step 4), resets `_pendingMetaDirty = false`, then returns the textarea value. Save proceeds as normal — `notes.saveNote()` sets `updated_by` automatically.
-
-### 13.3 Module Responsibilities
-
-| Module | Responsibility |
+| File | Purpose |
 |---|---|
-| `frontmatter.ts` | Pure functions: parse, serialize, pending-meta state machine, stats computation |
-| `raw-panel.ts` | Textarea DOM lifecycle, programmatic writes with `note-changed` dispatch |
-| `meta-panel.ts` | Meta tab DOM: form fields, custom rows, system info, stats display |
-| `ui.ts` | Coordinator: tab switching logic, dirty-state bridging, delegates to panel modules |
+| `main.tf` / `providers.tf` / `variables.tf` / `outputs.tf` / `persists.tf` | VM + persistent volume + network + outputs |
+| `tf` | Wrapper script (writes `outputs.sh` for `make serve-remote` / `deploy`) |
+| `cloud-init.yaml` | Instance bootstrap (packages, users, directories) |
+| `files/index.html` + `files/favicon.ico` | Per-deployment SPA shell/branding |
 
-### 13.4 Key Design Decisions
-
-- **Batched meta edits:** Meta changes are tracked in `_pendingMeta` and only flushed to the textarea when saving or switching tabs. This prevents interleaving partial edits.
-- **Flush on read:** `flushAndGetContent()` is named explicitly to signal the side-effect (flushing meta) rather than a plain getter.
-- **Plain read:** `getRawContent()` provides a side-effect-free read of the textarea value, used by the `note-changed` keystroke listener.
-- **Programmatic writes:** Setting `textarea.value` in JS does not fire `input` events. `setRawContent()` explicitly dispatches `note-changed` to keep the store in sync.
-- **Reserved keys:** `title`, `summary`, `user-tags`, `auto-tags`, `created_by`, `updated_by` have dedicated handling and are excluded from custom fields.
-- **Tag round-trip:** `user-tags` is stored in frontmatter as `[tag1, tag2]` (bare bracket notation). The meta tab displays them comma-separated. Tags are deduplicated and naturally sorted on parse.
-
+`make deployment.tar.gz` packages `src/php` + `dist` (+ git version file); `make deploy` SSH-installs it to `/mnt/data/WebApps` with a `leaf-rt`/`leaf-old` switch; `make backup` pulls a tarball of the data volume.

@@ -31,6 +31,7 @@ Quick list of supported markup:
 
 * syntax highlighting
 * mermaid
+* graphviz (DOT) via wasm — lazy-loaded (change039)
 * svgbob via wasm
 * math equations (KaTex + AsciiMath)
 * Custom PapaParser + formula engine
@@ -52,6 +53,9 @@ Quick list of supported markup:
     - graphviz-sfdp
     - graphviz-twopi
     - graphviz-circo
+    *Note:* since implemented as change039 via lazy-loaded `@viz-js/viz` —
+    the 1.5 MB WASM bundle is fetched only when a note contains a
+    diagram, so the size objection no longer applies.
 * ~~chart~~: piecharts, barcharts, etc. from csv or xlsx
   (see previous) Use csv-chart or xlsx-chart?
 * ~~DOMpurify~~: Sanitization, but right now HTML off by default
