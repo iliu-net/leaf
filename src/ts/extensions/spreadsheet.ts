@@ -55,7 +55,7 @@ registerFenceRenderer(['spreadsheet', 'calc'], (tokens, idx) => {
 // since the hydrator callback captures and calls renderSpreadsheet().
 
 /** Represents one cell in the grid. */
-interface Cell {
+export interface Cell {
   raw: string;
   value: string;       // resolved value (as string for display)
   isFormula: boolean;
@@ -155,7 +155,7 @@ function expandRange(start: string, end: string): string[] {
  *
  * Returns null if any referenced cell hasn't been resolved yet.
  */
-function resolveExpression(
+export function resolveExpression(
   formula: string,
   grid: Cell[][],
 ): string | null {
@@ -204,19 +204,27 @@ function resolveExpression(
 
   for (const { start, end } of rangeRefs) {
     const expanded = expandRange(start, end);
+    // Blank cells are omitted from the value list (Excel-like: SUM and
+    // AVERAGE ignore blanks); a fully blank range collapses to a single
+    // zero so the argument list is never empty.
     const values = expanded.map(ref => {
       const pos = parseCellRef(ref)!;
-      const v = grid[pos.row][pos.col].value;
-      const num = Number(v);
-      return !isNaN(num) && String(num) === v.trim()
-        ? String(num)
-        : `"${v.replace(/"/g, '\\"')}"`;
-    });
+      return grid[pos.row][pos.col].value;
+    })
+      .map(v => v.trim())
+      .filter(v => v !== '')
+      .map(v => {
+        const num = Number(v);
+        return !isNaN(num) && String(num) === v
+          ? String(num)
+          : `"${v.replace(/"/g, '\\"')}"`;
+      });
     // Replace the range token (e.g., "A1:A3") with comma-separated values
     const rangeToken = `${start}:${end}`;
     // Escape special regex chars in the range token for literal match
     const escaped = rangeToken.replace(/([.*+?^${}()|[\]\\])/g, '\\$1');
-    resolved = resolved.replace(new RegExp(escaped, 'g'), values.join(', '));
+    resolved = resolved.replace(new RegExp(escaped, 'g'),
+                                (values.length ? values : ['0']).join(', '));
   }
 
   // ── Step 3: replace standalone cell refs ─────────────────────────────
@@ -226,9 +234,32 @@ function resolveExpression(
   if (standaloneRefs.length > 0) {
     // Build replacements, longest refs first for safety
     const replacements: Array<{ ref: string; value: string }> = [];
+    // Blank cells substitute as 0 when the reference is the whole
+    // expression or sits next to an arithmetic operator (+ - * / ^),
+    // matching how Excel coerces blanks in arithmetic.  In string or
+    // comparison contexts a blank stays an empty string, so
+    // CONCATENATE(A1,"x") and IF(A1="",…) behave like Excel too.
+    const ARITH = new Set(['+', '-', '*', '/', '^']);
     for (const ref of standaloneRefs) {
       const pos = parseCellRef(ref)!;
-      const v = grid[pos.row][pos.col].value;
+      let v = grid[pos.row][pos.col].value;
+      if (v.trim() === '') {
+        const refRe = new RegExp(
+          ref.replace(/([.*+?^${}()|[\]\\])/g, '\\$1'),
+          'i',
+        );
+        const m = refRe.exec(resolved);
+        const before = m
+          ? resolved.slice(0, m.index).trimEnd().slice(-1)
+          : '';
+        const after = m
+          ? resolved.slice(m.index + m[0].length).trimStart().slice(0, 1)
+          : '';
+        if ((before === '' && after === '')
+            || ARITH.has(before) || ARITH.has(after)) {
+          v = '0';
+        }
+      }
       const num = Number(v);
       replacements.push({
         ref,
@@ -254,7 +285,7 @@ function resolveExpression(
 /**
  * Evaluate all formula cells in the grid using iterative resolution.
  */
-function evaluateFormulas(grid: Cell[][], Parser: any): void {
+export function evaluateFormulas(grid: Cell[][], Parser: any): void {
   const MAX_PASSES = 50;
 
   const formulaCells: Array<{ row: number; col: number }> = [];
@@ -282,7 +313,9 @@ function evaluateFormulas(grid: Cell[][], Parser: any): void {
         const parser = new Parser();
         const result = parser.parse(expr);
         if (result.error) {
-          cell.value = `#${result.error}`;
+          // hot-formula-parser error strings already carry the leading
+          // '#', e.g. "#VALUE!", "#DIV/0!", "#ERROR!"
+          cell.value = result.error;
         } else if (result.result === null || result.result === undefined) {
           cell.value = '';
         } else {
@@ -313,7 +346,7 @@ function evaluateFormulas(grid: Cell[][], Parser: any): void {
 /**
  * Parse CSV text into a Cell grid using PapaParse.
  */
-function buildGrid(csv: string, papaParse: (csv: string, opts?: any) => any): Cell[][] {
+export function buildGrid(csv: string, papaParse: (csv: string, opts?: any) => any): Cell[][] {
   const result = papaParse(csv.trim(), {
     header: false,
     skipEmptyLines: true,
@@ -420,7 +453,7 @@ function esc(s: string): string {
 /**
  * Main entry point: parse CSV, evaluate formulas, return HTML table.
  */
-function renderSpreadsheet(
+export function renderSpreadsheet(
   source: string,
   papaParse: (csv: string, opts?: any) => any,
   Parser: any,

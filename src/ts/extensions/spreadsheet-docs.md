@@ -15,11 +15,38 @@ Use `spreadsheet` or `calc` as the language tag on a fenced code block:
 ````markdown
 ```spreadsheet
 Item,Price,Qty,Total
-Widget,10.00,3,=B2*C2
-Gadget,15.50,2,=B3*C3
-,,Subtotal,=SUM(D2:D3)
+Widget,10.00,3,"=ROUND(B2*C2,2)"
+Gadget,15.50,2,"=ROUND(B3*C3,2)"
+,,Subtotal,"=SUM(D2:D3)"
 ```
 ````
+
+> **Quoting:** The block is plain CSV — an unquoted comma splits a
+> cell.  Any formula containing a comma (every function with
+> arguments) must therefore be double-quoted: `"=ROUND(B5-C5,2)"`,
+> `"=SUM(D2:D3)"`.  Formulas without commas (`=B2*C2`) work unquoted.
+> Inside a quoted cell, string literals double their quotes, CSV
+> style: `"=IF(B4="""",""yes"",""no"")"` is the formula
+> `=IF(B4="","yes","no")`.
+
+### Blank cells
+
+Blank cells behave like Excel blanks:
+
+- In arithmetic they count as `0`: `=B5-C5` with empty `B5`/`C5`
+  gives `0`.
+- In ranges they are ignored: `SUM`, `AVERAGE`, `COUNT` skip blanks
+  (a fully blank range counts as `0`).
+- In string contexts they stay empty: `=CONCATENATE(A1,"x")` with
+  empty `A1` gives `x`, and `=IF(A1="","yes","no")` sees the blank
+  as `""`.
+
+### Errors
+
+Formula errors render as `#VALUE!`, `#DIV/0!`, `#NAME?`, `#ERROR!`
+and friends, with the cell marked in the error style.  `#UNRESOLVED!`
+means the formula referenced a cell that could not be evaluated
+(a missing or circular reference).
 
 ### Supported formula syntax
 

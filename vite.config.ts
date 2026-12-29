@@ -125,7 +125,8 @@ export default defineConfig(({ command }) => ({
           { urlPattern: /\/api\/.*/, handler: 'NetworkOnly' },
         ],
       },
-      includeAssets: ['icons/icon-192.svg', 'icons/icon-512.svg'],
+      includeAssets: ['icons/icon-16.svg', 'icons/icon-32.svg',
+                      'icons/icon-192.svg', 'icons/icon-512.svg'],
       manifest: false,  // we serve our own manifest.json
     }),
     // Bundle visualizer — outputs stats.html on build (skip in dev)
